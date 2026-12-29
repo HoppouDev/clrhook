@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 
-use clrhook::{Object, Str, class, hooks, value};
+use clrhook::{Flow, Object, Str, class, hooks, value};
 
 value! {
     struct Vector3 = "System.Numerics.Vector3" {
@@ -112,5 +112,8 @@ hooks! {
         _entity: Interface, _other: Generic, _any: Option<Object>,
     ) {}
     "MyApp.Player:Greet" => fn no_struct(_player: NoStruct, _other: Object) {}
+    "MyApp.Methods:Inner" => fn no_result(_number: i32) -> Flow {
+        Flow::Skip
+    }
     "MyApp.Methods:Loop" => fn no_mistake(_count: i32) {}
 }

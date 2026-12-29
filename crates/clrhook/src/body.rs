@@ -1,6 +1,6 @@
 //! Adds calls of hooks to the body of a method.
 
-use clr_profiler_il::{Error, ErrorKind, Instruction, MethodEditor};
+use clr_profiler_il::{Error, ErrorKind, Instruction, MethodEditor, Opcode};
 use clr_profiler_sys::Token;
 
 /// A call of a hook.
@@ -10,6 +10,8 @@ pub(crate) struct Call {
     pub(crate) signature: Token,
     /// What to hand over for each argument of the method.
     pub(crate) arguments: Vec<Load>,
+    /// Whether the function returns a [`Flow`](crate::Flow).
+    pub(crate) can_skip: bool,
 }
 
 /// What a method hands over for one of its arguments.
@@ -24,10 +26,16 @@ pub(crate) enum Load {
 /// Returns the body of a method with the calls added.
 pub(crate) fn add_calls(body: &[u8], calls: &[Call]) -> Result<Vec<u8>, Error> {
     let mut editor = MethodEditor::parse(body)?;
-    // Jumps back to the first instruction still lead there, so they don't repeat the calls.
-    let start = editor.labels().next().ok_or(ErrorKind::InvalidCil)?;
-    for call in calls {
-        editor.insert_before(start, call.instructions())?;
+    // The last call goes in first, so that each one can jump to what follows it.
+    for call in calls.iter().rev() {
+        // Jumps back to the first instruction still lead there, so they don't repeat the calls.
+        let next = editor.labels().next().ok_or(ErrorKind::InvalidCil)?;
+        editor.insert_before(next, call.instructions())?;
+        if call.can_skip {
+            // `Flow::Run` is 0.
+            editor.insert_branch_before(next, Opcode::BRFALSE, next)?;
+            editor.insert_before(next, [Instruction::ret()])?;
+        }
         // All arguments and the function are on the stack at once.
         let needed = call.arguments.len() as u16 + 1;
         editor.set_max_stack(editor.max_stack().max(needed));
@@ -55,7 +63,7 @@ impl Call {
 mod tests {
     use std::ptr;
 
-    use clr_profiler_il::{Method, Opcode};
+    use clr_profiler_il::Method;
 
     use super::*;
 
@@ -64,6 +72,7 @@ mod tests {
             function: ptr::without_provenance(0x1234),
             signature: Token::from_raw(0x1100_0001),
             arguments: arguments.to_vec(),
+            can_skip: false,
         }
     }
 
@@ -89,6 +98,33 @@ mod tests {
             Opcode::RET,
         ];
         assert_eq!(opcodes(&body), expected);
+    }
+
+    #[test]
+    fn returns_unless_a_hook_says_to_go_on() {
+        let skip = Call {
+            can_skip: true,
+            ..call(&[])
+        };
+        let body = add_calls(&[0x06, 0x2a], &[skip, call(&[])]).unwrap();
+        let expected = [
+            Opcode::LDC_I8,
+            Opcode::CONV_I,
+            Opcode::CALLI,
+            Opcode::BRFALSE,
+            Opcode::RET,
+            Opcode::LDC_I8,
+            Opcode::CONV_I,
+            Opcode::CALLI,
+            Opcode::RET,
+        ];
+        assert_eq!(opcodes(&body), expected);
+        // The jump leads past the one byte of the first `ret`.
+        let method = Method::parse(&body).unwrap();
+        assert_eq!(
+            format!("{:?}", method.instructions[3].operand),
+            "InlineBrTarget(1)"
+        );
     }
 
     #[test]

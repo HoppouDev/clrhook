@@ -16,6 +16,8 @@
 /// }
 /// ```
 ///
+/// A hook that returns a [`Flow`](crate::Flow) decides whether the method runs, which must be one that returns nothing.
+///
 /// A nested class is written as `MyApp.Player+Stats` and a constructor as `MyApp.Player:.ctor`.
 /// Where several assemblies have the class, one of them goes in front, such as `MyApp!MyApp.Player:TakeDamage`.
 ///
@@ -25,9 +27,10 @@
 macro_rules! hooks {
     ($(
         $(#[$attribute:meta])*
-        $target:literal => fn $hook:ident($($parameter:ident: $type:ty),* $(,)?) $body:block
+        $target:literal => fn $hook:ident($($parameter:ident: $type:ty),* $(,)?)
+        $(-> $outcome:ty)? $body:block
     )+) => {
-        $($(#[$attribute])* fn $hook($($parameter: $type),*) $body)+
+        $($(#[$attribute])* fn $hook($($parameter: $type),*) $(-> $outcome)? $body)+
 
         /// The function by which the runtime enters the library.
         #[unsafe(no_mangle)]
@@ -39,17 +42,19 @@ macro_rules! hooks {
             const HOOKS: &[$crate::private::Hook] = &[$($crate::private::Hook {
                 target: $target,
                 function: || {
-                    extern "C" fn enter($($parameter: <$type as $crate::Type>::Raw),*) {
+                    extern "C" fn enter(
+                        $($parameter: <$type as $crate::Type>::Raw),*
+                    ) -> $crate::Flow {
                         $crate::private::run($target, |_scope| {
                             // SAFETY: The method has a parameter that matches the type.
-                            $hook($(unsafe { <$type as $crate::Type>::load($parameter, _scope) }
-                                .ok_or(stringify!($parameter))?),*);
-                            Ok(())
-                        });
+                            Ok($hook($(unsafe { <$type as $crate::Type>::load($parameter, _scope) }
+                                .ok_or(stringify!($parameter))?),*))
+                        })
                     }
                     enter as *const ()
                 },
                 parameters: &[$($crate::private::Parameter::new::<$type>(stringify!($type))),*],
+                can_skip: [$(<$outcome as $crate::private::Outcome>::CAN_SKIP,)? false][0],
             }),+];
             // SAFETY: The runtime passes an interface to read and room for the object.
             unsafe { $crate::private::class_object(HOOKS, interface, object) }

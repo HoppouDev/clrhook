@@ -376,17 +376,37 @@ fn finds_constructors_properties_and_nested_and_generic_classes() {
 fn runs_hooks_once_and_in_order() {
     check_change(
         "bodies",
-        &["3 left", "2 left", "1 left", "no result", "2"],
+        &[
+            "3 left",
+            "2 left",
+            "1 left",
+            "0 left",
+            "no result",
+            "2",
+            "1",
+        ],
         &[
             "hook: loop 3",
             "hook: again 2",
             "2 left",
             "1 left",
+            "hook: loop 0",
+            "hook: again -1",
             "hook: try 0",
             "no result",
             "hook: try 5",
             "2",
+            "hook: try 7",
         ],
+    );
+}
+
+#[test]
+fn skips_a_method_and_its_later_hooks() {
+    check_change(
+        "skips",
+        &["ran 1", "new", "ran 2", "new"],
+        &["hook: 1", "old", "hook: 2", "hook: 2 again", "ran 2", "new"],
     );
 }
 
@@ -401,13 +421,13 @@ fn reaches_a_method_that_was_inlined() {
 }
 
 #[test]
-fn survives_a_hook_that_panics() {
+fn runs_the_method_when_its_hook_panics() {
     let hooks = library("hooks");
     on_every_runtime(|_, mut app| {
         app.attach(&hooks).unwrap();
         let lines = app.run("panic");
         assert!(lines.concat().contains("bad luck"), "{lines:?}");
-        assert!(lines.ends_with(&["survived 13", "hook: 14", "survived 14"].map(str::to_owned)));
+        assert!(lines.ends_with(&["survived 13", "hook: 14"].map(str::to_owned)));
     });
 }
 
@@ -448,6 +468,7 @@ fn lists_every_mistake_and_takes_the_corrected_library() {
                 "MyApp.Methods:Team: the hook takes (&[Option<Unrelated>]), but the method takes (MyApp.Player[])",
                 "MyApp.Methods:Meet: the hook takes (Interface, Generic, Option<Object>), but the method takes (MyApp.Entity, MyApp.IEntity, object)",
                 "MyApp.Player:Greet: the hook takes (NoStruct, Object), but the method takes (MyApp.Player, MyApp.Player)",
+                "MyApp.Methods:Inner: a hook can only skip methods that return nothing, but this one returns string",
                 "MyApp.Positon: the program has loaded no assembly with the class MyApp.Positon",
                 "MyApp.Position: the field x is of the type double, not f32",
                 "MyApp.Position: there is no field z, or it is static",

@@ -43,6 +43,7 @@ That function turns what the method hands over into the types that the hook asks
 Each type also gets to `prepare` itself, for which `value!` structs compare their fields with those in the program and `class!` types store the places of theirs.
 All mistakes are collected before the attach fails.
 Then the installation adds the call to a copy of the method's code: the arguments, the address of the function and a `calli` with its signature.
+After the call of a hook that can skip, the method returns unless the hook says `Flow::Run`.
 The default managed calling convention of that `calli` equals the C calling convention for the types in use, and doesn't tell the garbage collector that it may run.
 So objects can't move while a hook runs, but the collector has to wait for it.
 A struct is handed over by its address, because the rules for passing one in registers are complicated and differ between types.

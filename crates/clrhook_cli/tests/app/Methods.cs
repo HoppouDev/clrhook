@@ -146,6 +146,12 @@ static class Methods
         }
     }
 
+    internal static void Skip(int number, out string result)
+    {
+        result = "new";
+        Console.WriteLine($"ran {number}");
+    }
+
     internal static void Panic(int number) => Console.WriteLine($"survived {number}");
 
     internal static string Outer(int number) => Inner(number);

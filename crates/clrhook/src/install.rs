@@ -46,6 +46,8 @@ enum HookError {
     SeveralMethods(String),
     #[error("the method has no .NET code to change, like all abstract and native methods")]
     NoCode,
+    #[error("a hook can only skip methods that return nothing, but this one returns {0}")]
+    Skip(String),
     #[error(transparent)]
     Class(#[from] ClassError),
     #[error(transparent)]
@@ -182,6 +184,10 @@ fn find_method<'a>(hook: &Hook, program: &'a Program) -> Result<Method<'a>, Hook
     if !methods.is_empty() {
         return Err(HookError::SeveralMethods(several));
     }
+    let result = CsType::new(program, method.module, &method.result);
+    if hook.can_skip && result.keyword() != Some("void") {
+        return Err(HookError::Skip(method.module.describe(&method.result)));
+    }
     match method.code(&program.runtime) {
         Ok(_) => Ok(method),
         Err(_) => Err(HookError::NoCode),
@@ -209,9 +215,14 @@ fn fits(hook: &Hook, method: &Method<'_>, program: &Program) -> bool {
 fn call(hook: &Hook, method: &Method<'_>, program: &Program) -> Result<Call, CallError> {
     let count = compress_data(hook.parameters.len() as u32)
         .expect("a function should have fewer parameters than fit into 29 bits");
+    let result = if hook.can_skip {
+        CorElementType::ELEMENT_TYPE_I4
+    } else {
+        CorElementType::ELEMENT_TYPE_VOID
+    };
     let mut signature = vec![0];
     signature.extend(count);
-    signature.push(CorElementType::ELEMENT_TYPE_VOID.0 as u8);
+    signature.push(result.0 as u8);
     let mut arguments = Vec::new();
     for (parameter, cs_type) in hook.parameters.iter().zip(&method.parameters) {
         let cs_type = CsType::new(program, method.module, cs_type);
@@ -231,6 +242,7 @@ fn call(hook: &Hook, method: &Method<'_>, program: &Program) -> Result<Call, Cal
             .module
             .signature_token(&program.runtime, &signature)?,
         arguments,
+        can_skip: hook.can_skip,
     })
 }
 

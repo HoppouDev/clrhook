@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use clrhook::{Object, Str, class, hooks, value};
+use clrhook::{Flow, Object, Str, class, hooks, value};
 
 value! {
     struct Vector3 = "System.Numerics.Vector3" {
@@ -223,17 +223,29 @@ hooks! {
         *count -= 1;
     }
 
-    "MyApp.Methods:Loop" => fn on_loop_again(count: i32) {
+    "MyApp.Methods:Loop" => fn on_loop_again(count: i32) -> Flow {
         println!("hook: again {count}");
+        if count < 0 { Flow::Skip } else { Flow::Run }
     }
 
-    "MyApp.Methods:Try" => fn on_try(number: i32) {
+    "MyApp.Methods:Try" => fn on_try(number: i32) -> Flow {
         println!("hook: try {number}");
+        if number == 7 { Flow::Skip } else { Flow::Run }
     }
 
-    "MyApp.Methods:Panic" => fn on_panic(number: i32) {
+    "MyApp.Methods:Skip" => fn on_skip(number: i32, _result: &Option<Str>) -> Flow {
+        println!("hook: {number}");
+        if number == 1 { Flow::Skip } else { Flow::Run }
+    }
+
+    "MyApp.Methods:Skip" => fn on_skip_again(number: i32, _result: &Option<Str>) {
+        println!("hook: {number} again");
+    }
+
+    "MyApp.Methods:Panic" => fn on_panic(number: i32) -> Flow {
         assert_ne!(number, 13, "bad luck");
         println!("hook: {number}");
+        Flow::Skip
     }
 
     "MyApp.Methods:Inner" => fn on_inner(number: i32) {

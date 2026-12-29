@@ -61,11 +61,12 @@ pub(crate) struct Class<'a> {
     token: mdTypeDef,
 }
 
-/// A method with the types of its parameters, where `this` comes first.
+/// A method with the types of its parameters, where `this` comes first, and of its result.
 pub(crate) struct Method<'a> {
     pub(crate) module: &'a Module,
     pub(crate) token: mdMethodDef,
     pub(crate) parameters: Vec<TypeSignature>,
+    pub(crate) result: TypeSignature,
 }
 
 /// How the objects of a class look in memory, or a struct.
@@ -459,6 +460,7 @@ impl<'a> Class<'a> {
             module: self.module,
             token,
             parameters,
+            result: signature.return_type,
         })
     }
 

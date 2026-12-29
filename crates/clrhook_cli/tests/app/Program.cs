@@ -103,8 +103,17 @@ static class Program
                 break;
             case "bodies":
                 Methods.Loop(3);
+                Methods.Loop(0);
                 Methods.Try(0);
                 Methods.Try(5);
+                Methods.Try(7);
+                break;
+            case "skips":
+                string kept = "old";
+                Methods.Skip(1, out kept);
+                Console.WriteLine(kept);
+                Methods.Skip(2, out kept);
+                Console.WriteLine(kept);
                 break;
             case "panic":
                 Methods.Panic(13);

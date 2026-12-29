@@ -18,6 +18,7 @@ mod report;
 mod runtime;
 mod types;
 
+pub use hook::Flow;
 pub use object::{Object, Reference, Str};
 pub use types::{Element, Type, Value};
 
@@ -27,7 +28,7 @@ pub mod private {
     pub use clr_profiler_sys::GUID;
 
     pub use crate::com::class_object;
-    pub use crate::hook::{Hook, Parameter, run};
+    pub use crate::hook::{Hook, Outcome, Parameter, run};
     pub use crate::layout::{Declaration, Field, Layouts, View};
     pub use crate::metadata::CsType;
     pub use crate::object::OBJECT;

@@ -93,6 +93,26 @@ An `Option<Player>` is `None` for any other object.
 When a hook panics, or gets a null or an object of another class without `Option`, a message goes to the program's stderr and the method runs as usual.
 What the hook has changed before a panic stays changed.
 
+A hook can also decide whether the method runs, if that is one that returns nothing:
+
+```rust
+use clrhook::{Flow, class, hooks};
+
+class! {
+    struct Player = "MyApp.Player" {
+        health: i32,
+    }
+}
+
+hooks! {
+    "MyApp.Player:Die" => fn on_die(player: Player) -> Flow {
+        if player.health() > 0 { Flow::Skip } else { Flow::Run }
+    }
+}
+```
+
+After `Flow::Skip`, the later hooks of the method don't run either, and an `out` parameter keeps its old value.
+
 Hooks run on the program's own threads, and the garbage collector waits for them.
 Give slow work to a Rust thread through a channel.
 The program's other threads go on meanwhile, so nothing should change an array or a `ref` that a hook is reading.

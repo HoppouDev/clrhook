@@ -2,13 +2,13 @@
 
 #![expect(clippy::unwrap_used, reason = "a test ends when its helpers fail")]
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::LazyLock;
 use std::sync::mpsc::{self, Receiver};
-use std::thread;
 use std::time::Duration;
+use std::{fs, thread};
 
 const CLRHOOK: &str = env!("CARGO_BIN_EXE_clrhook");
 /// How long the app may take for a scenario, which only a hanging one exceeds.
@@ -86,15 +86,17 @@ impl App {
         } else {
             "net11.0"
         };
+        let (output, writer) = io::pipe().unwrap();
         let mut process = Command::new("dotnet")
             .args(["exec", "--fx-version", runtime])
             .arg(APP.join(format!("release_{framework}/MyApp.dll")))
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdout(writer.try_clone().unwrap())
+            .stderr(writer)
             .spawn()
             .unwrap();
         let input = process.stdin.take().unwrap();
-        let output = BufReader::new(process.stdout.take().unwrap());
+        let output = BufReader::new(output);
         let (sender, lines) = mpsc::channel();
         thread::spawn(move || {
             output
@@ -147,6 +149,160 @@ fn on_every_runtime(test: impl Fn(&str, App) + Sync) {
                 .spawn_scoped(scope, move || test(runtime, App::start(runtime)))
                 .unwrap();
         }
+    });
+}
+
+/// Compares what a scenario prints with the hooks to `expected`, on every version of .NET.
+///
+/// Without the lines of the hooks, it has to print the same as before the attach.
+fn check(scenario: &str, expected: &[&str]) {
+    let hooks = library("hooks");
+    on_every_runtime(|_, mut app| {
+        let before = app.run(scenario);
+        app.attach(&hooks).unwrap();
+        let mut after = app.run(scenario);
+        assert_eq!(after, expected);
+        after.retain(|line| !line.starts_with("hook: ") && !line.starts_with("clrhook: "));
+        assert_eq!(after, before);
+    });
+}
+
+#[test]
+fn hands_over_numbers() {
+    check(
+        "numbers",
+        &[
+            "hook: -1 255 -2 65535 -3 4000000000 -4 18446744073709551615 -5 6 1.5 -2.5 true x 200 5",
+            "-1 255 -2 65535 -3 4000000000 -4 18446744073709551615 -5 6 1.5 -2.5 True x Green Friday",
+            "hook: -128 0 -32768 0 -2147483648 0 -9223372036854775808 0 -9223372036854775808 0 -0.25 1e300 false é 0 0",
+            "-128 0 -32768 0 -2147483648 0 -9223372036854775808 0 -9223372036854775808 0 -0.25 1E+300 False é Red Sunday",
+        ],
+    );
+}
+
+#[test]
+fn picks_the_overload_by_its_types() {
+    check(
+        "overloads",
+        &["int 1", "hook: long 2", "long 2", "char 3", "string 4"],
+    );
+}
+
+#[test]
+fn hands_over_objects_unless_they_are_null() {
+    check(
+        "objects",
+        &[
+            "hook: a new player",
+            "hook: a new player",
+            "hook: a player greets itself",
+            "Ann greets Ann",
+            "hook: a player greets another",
+            "Ann greets Bob",
+            "hook: a player greets nobody",
+            "Ann greets nobody",
+            "hook: a player follows another",
+            "Ann follows Bob",
+            "clrhook: skipped the hook of MyApp.Player:Follow, because `_other` is null",
+            "Ann follows nobody",
+        ],
+    );
+}
+
+#[test]
+fn finds_constructors_properties_and_nested_and_generic_classes() {
+    check(
+        "names",
+        &[
+            "hook: a new player",
+            "hook: a new name",
+            "now Dee",
+            "hook: level 5",
+            "level 5",
+            "hook: open 1",
+            "text 1",
+            "hook: open 2",
+            "7 2",
+        ],
+    );
+}
+
+#[test]
+fn runs_hooks_once_and_in_order() {
+    check(
+        "bodies",
+        &[
+            "hook: loop 3",
+            "hook: again 3",
+            "3 left",
+            "2 left",
+            "1 left",
+            "hook: try 0",
+            "no result",
+            "hook: try 5",
+            "2",
+        ],
+    );
+}
+
+#[test]
+fn reaches_a_method_that_was_inlined() {
+    let hooks = library("hooks");
+    on_every_runtime(|_, mut app| {
+        assert_eq!(app.run("inline"), ["Outer"]);
+        app.attach(&hooks).unwrap();
+        assert_eq!(app.run("call"), ["hook: inner 2", "Inner"]);
+    });
+}
+
+#[test]
+fn survives_a_hook_that_panics() {
+    let hooks = library("hooks");
+    on_every_runtime(|_, mut app| {
+        app.attach(&hooks).unwrap();
+        let lines = app.run("panic");
+        assert!(lines.concat().contains("bad luck"), "{lines:?}");
+        assert!(lines.ends_with(&["survived 13", "hook: 14", "survived 14"].map(str::to_owned)));
+    });
+}
+
+#[test]
+fn lists_every_mistake_and_takes_the_corrected_library() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("libhooks.so");
+    let (mistakes, hooks) = (library("mistakes"), library("hooks"));
+    on_every_runtime(|runtime, mut app| {
+        let file = file.with_extension(runtime);
+        fs::copy(&mistakes, &file).unwrap();
+        let error = app.attach(&file).unwrap_err();
+        // Which assemblies have the class depends on the version of .NET.
+        let (several, others): (Vec<_>, Vec<_>) = error
+            .lines()
+            .partition(|line| line.starts_with("System.SR"));
+        assert!(
+            several
+                .concat()
+                .contains("System.Private.CoreLib, System.Console")
+        );
+        assert_eq!(
+            others,
+            [
+                "Error: MyApp.Methods.Pick: there is no colon between the class and the method",
+                "MyApp.Nobody:Pick: the program has loaded no assembly with the class MyApp.Nobody",
+                "MyApp.Methods:Drop: the class has no method Drop of its own",
+                "MyApp.Methods:Pick: the hook takes (f32), but the method takes (int) or (long) or (char) or (string)",
+                "MyApp.Player:Greet: the hook takes (Option<Object>), but the method takes (MyApp.Player, MyApp.Player)",
+                "MyApp.Methods:Generic: the hook takes (Object), but the method takes (T)",
+                "MyApp.Methods:Say: the hook fits several overloads: (object) or (string)",
+                "MyApp.Entity:Move: the method has no .NET code to change, like all abstract and native methods",
+            ]
+        );
+        assert_eq!(app.run("overloads")[1], "long 2");
+        // Cargo also writes a new file under the old name.
+        fs::remove_file(&file).unwrap();
+        fs::copy(&hooks, &file).unwrap();
+        app.attach(&file).unwrap();
+        assert_eq!(app.run("overloads")[1], "hook: long 2");
     });
 }
 

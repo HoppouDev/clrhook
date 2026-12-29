@@ -9,7 +9,12 @@ license.workspace = true
 crate-type = ["cdylib"]
 name = "hooks"
 
+[[example]]
+crate-type = ["cdylib"]
+name = "mistakes"
+
 [dependencies]
+clr-profiler-il.workspace = true
 clr-profiler-sys.workspace = true
 thiserror.workspace = true
 

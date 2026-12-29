@@ -11,6 +11,53 @@ Unity, native AOT and .NET Framework have no such command, so it can't enter the
 > Anti-cheat software may detect clrhook and the libraries built with it.
 > Use it at your own discretion, because it comes with no warranty and its authors are not liable for what you do with it.
 
+## Write a hook library
+
+A hook library is a Rust crate of the type `cdylib`:
+
+```toml
+[package]
+name = "hooks"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+clrhook = { path = "../clrhook/crates/clrhook" }
+```
+
+In it, `hooks!` names C# methods and the Rust functions that run when they start:
+
+```rust
+use clrhook::{Object, hooks};
+
+hooks! {
+    "MyApp.Player:TakeDamage" => fn on_damage(_player: Object, amount: i32) {
+        println!("hit for {amount}");
+    }
+}
+```
+
+The method calls the function directly and hands over its arguments, so there is no C# code in between and no copy of the data.
+The function takes all of the method's parameters, after the object itself if the method isn't static, and their types pick the overload:
+
+| C# | Rust |
+| --- | --- |
+| `sbyte`, `short`, `int`, `long`, `nint` | `i8`, `i16`, `i32`, `i64`, `isize` |
+| `byte`, `ushort`, `uint`, `ulong`, `nuint` | `u8`, `u16`, `u32`, `u64`, `usize` |
+| `float`, `double`, `bool` | `f32`, `f64`, `bool` |
+| `char` | `u16` |
+| enum | the type of its numbers, which is `i32` unless the enum names another |
+| pointer | `usize` |
+| class, interface, array or other object | `Object` |
+| anything that can be null | `Option`, such as `Option<Object>` |
+
+When a hook panics, or gets a null without `Option`, a message goes to the program's stderr and the method runs as usual.
+
+Hooks run on the program's own threads, and the garbage collector waits for them.
+Give slow work to a Rust thread through a channel.
+
 ## Attach a hook library
 
 Build the command and give it the process ID of the program and your library:
@@ -23,6 +70,17 @@ target/release/clrhook attach 1234 libhooks.so
 Run it as the same user as the program and with the same `TMPDIR`, because the runtime's socket is there.
 A program started with [`DOTNET_EnableDiagnostics=0`](https://learn.microsoft.com/dotnet/core/runtime-config/debugging-profiling) has no such socket and can't be entered.
 A program takes only one hook library or other profiler, until it is restarted.
+
+If a hook doesn't fit, the command lists every mistake, and the program goes on as if nothing had happened.
+You can then attach the corrected library.
+
+## Limits
+
+- The program must have loaded the assembly of a hooked class, which .NET does when it first uses something from it.
+- A method that is already running calls its hook from the next time on.
+- Parameters of a bare generic type such as `T` aren't possible, but other methods of generic classes are.
+- The runtime replaces some of its own methods with special machine code, such as `String.Length`, so their hooks never run.
+- `dotnet watch` keeps assemblies open for changes, and the runtime allows no hooks in them.
 
 ## Development
 

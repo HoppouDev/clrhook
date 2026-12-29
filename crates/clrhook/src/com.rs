@@ -3,21 +3,31 @@
 use std::ffi::c_void;
 use std::mem::{ManuallyDrop, offset_of};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::OnceLock;
 use std::{ptr, slice};
 
 use clr_profiler_sys::{
-    E_NOINTERFACE, GUID, HRESULT, ICorProfilerCallback3VTable, ICorProfilerCallback11,
-    ICorProfilerCallback11VTable, IUnknown, IUnknownVTable, Interface, UINT, ULONG,
+    E_NOINTERFACE, FunctionID, GUID, HRESULT, ICorProfilerCallback3VTable,
+    ICorProfilerCallback4VTable, ICorProfilerCallback11, ICorProfilerCallback11VTable,
+    ICorProfilerFunctionControl, IUnknown, IUnknownVTable, Interface, ModuleID, UINT, ULONG,
+    mdMethodDef,
 };
 
-use crate::install::install;
+use crate::hook::Hook;
+use crate::install::Installation;
 use crate::report::Report;
+use crate::runtime::check;
 
 const S_OK: HRESULT = 0;
 /// The runtime's `CORPROF_E_PROFILER_CANCEL_ACTIVATION`, which makes it unload the library again.
 const CANCEL_ACTIVATION: HRESULT = 0x8013_1375_u32.cast_signed();
 /// The interface `IClassFactory`, which the runtime asks every library for.
 const CLASS_FACTORY: GUID = GUID::parse("00000001-0000-0000-C000-000000000046");
+
+/// The hooks that the library declares.
+static HOOKS: OnceLock<&[Hook]> = OnceLock::new();
+/// What the library has put into the program, and where to report problems with it.
+static INSTALLED: OnceLock<(Installation, Report)> = OnceLock::new();
 
 /// The functions of an object, in the order that its interface has them.
 #[repr(transparent)]
@@ -46,15 +56,26 @@ static PROFILER: &Table<CALLBACKS> = &{
     functions[offset_of!(IUnknownVTable, Release) / SLOT] = count_reference as *const ();
     functions[offset_of!(ICorProfilerCallback3VTable, InitializeForAttach) / SLOT] =
         initialize_for_attach as *const ();
+    functions[offset_of!(ICorProfilerCallback3VTable, ProfilerAttachComplete) / SLOT] =
+        profiler_attach_complete as *const ();
+    functions[offset_of!(ICorProfilerCallback4VTable, GetReJITParameters) / SLOT] =
+        get_rejit_parameters as *const ();
+    functions[offset_of!(ICorProfilerCallback4VTable, ReJITError) / SLOT] =
+        rejit_error as *const ();
     Table(functions)
 };
 
-/// Hands out the object that creates the profiler.
+/// Hands out the object that creates the profiler for these hooks.
 ///
 /// # Safety
 ///
 /// `interface` must be readable and `object` writable.
-pub unsafe fn class_object(interface: *const GUID, object: *mut *mut c_void) -> HRESULT {
+pub unsafe fn class_object(
+    hooks: &'static [Hook],
+    interface: *const GUID,
+    object: *mut *mut c_void,
+) -> HRESULT {
+    HOOKS.get_or_init(|| hooks);
     // SAFETY: The caller guarantees that it is readable.
     if unsafe { interface.read() } != CLASS_FACTORY {
         return E_NOINTERFACE;
@@ -119,14 +140,62 @@ unsafe extern "system" fn initialize_for_attach(
         unsafe { slice::from_raw_parts(client_data, len as usize) }
     };
     let report = Report::new(client_data);
+    let hooks = HOOKS.get().copied().unwrap_or_default();
     // A bug in here must not end the program, and nothing has changed in it yet.
-    let result = catch_unwind(AssertUnwindSafe(|| install(&info)));
+    let result = catch_unwind(AssertUnwindSafe(|| Installation::new(&info, hooks)));
     match result {
-        Ok(Ok(())) => return S_OK,
+        Ok(Ok(installation)) => {
+            INSTALLED.get_or_init(|| (installation, report));
+            return S_OK;
+        }
         Ok(Err(error)) => report.add(&error),
         Err(_) => report.add(&"clrhook panicked, and the program's stderr says why"),
     }
     CANCEL_ACTIVATION
+}
+
+/// `ICorProfilerCallback3::ProfilerAttachComplete`, from which on methods can be changed.
+extern "system" fn profiler_attach_complete(_this: *mut c_void) -> HRESULT {
+    if let Some((installation, report)) = INSTALLED.get()
+        && let Err(error) = installation.activate()
+    {
+        report.add(&error);
+    }
+    S_OK
+}
+
+/// `ICorProfilerCallback4::GetReJITParameters`, which asks for the new code of a method.
+unsafe extern "system" fn get_rejit_parameters(
+    _this: *mut c_void,
+    module: ModuleID,
+    method: mdMethodDef,
+    control: ManuallyDrop<ICorProfilerFunctionControl>,
+) -> HRESULT {
+    let installed = INSTALLED.get();
+    // Methods that had a hooked one inlined are recompiled as well, but keep their code.
+    let Some(method) = installed.and_then(|(one, _)| one.method(module, method)) else {
+        return S_OK;
+    };
+    // SAFETY: The runtime passes a live object, and copies the code before the call returns.
+    unsafe { control.SetILFunctionBody(method.code.len() as ULONG, method.code.as_ptr()) }
+}
+
+/// `ICorProfilerCallback4::ReJITError`, which names a method that the runtime can't change.
+extern "system" fn rejit_error(
+    _this: *mut c_void,
+    module: ModuleID,
+    method: mdMethodDef,
+    _function: FunctionID,
+    code: HRESULT,
+) -> HRESULT {
+    if let Some((installation, report)) = INSTALLED.get() {
+        let method = installation.method(module, method);
+        let target = method.map_or("a method that contains a hooked one", |one| one.target);
+        if let Err(error) = check(target, code) {
+            report.add(&error);
+        }
+    }
+    S_OK
 }
 
 #[cfg(test)]
@@ -141,7 +210,7 @@ mod tests {
     fn load() -> ICorProfilerCallback2 {
         let mut factory = ptr::null_mut::<c_void>();
         // SAFETY: Both pointers come from references.
-        let result = unsafe { class_object(&CLASS_FACTORY, &mut factory) };
+        let result = unsafe { class_object(&[], &CLASS_FACTORY, &mut factory) };
         assert_eq!(result, S_OK);
         let mut profiler = ptr::null_mut::<c_void>();
         // SAFETY: `create_instance` ignores the objects, and the other pointers come from references.
@@ -188,6 +257,6 @@ mod tests {
         assert_eq!(result, CANCEL_ACTIVATION);
         let report = fs::read_to_string(&dir).unwrap();
         fs::remove_file(&dir).unwrap();
-        assert!(report.contains("ICorProfilerInfo10"), "{report}");
+        assert!(report.contains("QueryInterface"), "{report}");
     }
 }

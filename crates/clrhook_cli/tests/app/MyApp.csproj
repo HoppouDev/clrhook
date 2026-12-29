@@ -5,6 +5,7 @@
     <!-- The build for .NET 9 also runs on .NET 10. -->
     <TargetFrameworks>net9.0;net11.0</TargetFrameworks>
     <Nullable>enable</Nullable>
+    <InvariantGlobalization>true</InvariantGlobalization>
     <UseAppHost>false</UseAppHost>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>

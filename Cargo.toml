@@ -12,6 +12,7 @@ license = "MIT"
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 # new and changing, so every update is a decision
+clr-profiler-il = "=0.1.0"
 clr-profiler-sys = "=0.1.0"
 tempfile = "3.27.0"
 thiserror = "2.0.18"

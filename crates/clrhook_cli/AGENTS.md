@@ -23,3 +23,4 @@ These replace the runtime's answer, which only says that something failed.
 `tests/attach.rs` builds the C# app in `tests/app` and the example libraries of `clrhook`.
 It runs every test on each installed .NET from version 9 on, with a new process for each because a library can't be removed again.
 The app runs a scenario for each line of its input, and prints `done` after what it has to say.
+Hooks start their lines with `hook: `, so a test can compare the rest with what the app prints without them.

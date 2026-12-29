@@ -1,0 +1,96 @@
+//! Adds calls of hooks to the body of a method.
+
+use clr_profiler_il::{Error, ErrorKind, Instruction, MethodEditor};
+use clr_profiler_sys::Token;
+
+/// A call that hands over all arguments of the method.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Call {
+    pub(crate) function: *const (),
+    pub(crate) signature: Token,
+    pub(crate) arguments: u16,
+}
+
+/// Returns the body of a method with the calls added.
+pub(crate) fn add_calls(body: &[u8], calls: &[Call]) -> Result<Vec<u8>, Error> {
+    let mut editor = MethodEditor::parse(body)?;
+    // Jumps back to the first instruction still lead there, so they don't repeat the calls.
+    let start = editor.labels().next().ok_or(ErrorKind::InvalidCil)?;
+    for call in calls {
+        let arguments = (0..call.arguments).map(Instruction::ldarg);
+        editor.insert_before(start, arguments.chain(call_function(*call)))?;
+        // All arguments and the function are on the stack at once.
+        editor.set_max_stack(editor.max_stack().max(call.arguments + 1));
+    }
+    editor.emit()
+}
+
+/// Returns the instructions that call the function once its arguments are on the stack.
+fn call_function(call: Call) -> [Instruction; 3] {
+    [
+        Instruction::ldc_i8(call.function as i64),
+        Instruction::conv_i(),
+        Instruction::calli(call.signature),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ptr;
+
+    use clr_profiler_il::{Method, Opcode};
+
+    use super::*;
+
+    fn call(arguments: u16) -> Call {
+        Call {
+            function: ptr::without_provenance(0x1234),
+            signature: Token::from_raw(0x1100_0001),
+            arguments,
+        }
+    }
+
+    fn opcodes(body: &[u8]) -> Vec<Opcode> {
+        let method = Method::parse(body).unwrap();
+        method.instructions.iter().map(|one| one.opcode).collect()
+    }
+
+    #[test]
+    fn calls_in_order_before_the_first_instruction() {
+        // A header for one byte of code, and `ret`.
+        let body = add_calls(&[0x06, 0x2a], &[call(0), call(1)]).unwrap();
+        let expected = [
+            Opcode::LDC_I8,
+            Opcode::CONV_I,
+            Opcode::CALLI,
+            Opcode::LDARG,
+            Opcode::LDC_I8,
+            Opcode::CONV_I,
+            Opcode::CALLI,
+            Opcode::RET,
+        ];
+        assert_eq!(opcodes(&body), expected);
+    }
+
+    #[test]
+    fn makes_room_for_every_argument() {
+        let body = add_calls(&[0x06, 0x2a], &[call(20)]).unwrap();
+        assert_eq!(Method::parse(&body).unwrap().header.max_stack(), 21);
+    }
+
+    #[test]
+    fn keeps_a_loop_to_the_start_out_of_the_call() {
+        // A header for five bytes of code, and `ldarg.0`, `brtrue.s` to the start, `nop` and `ret`.
+        let body = [0x16, 0x02, 0x2d, 0xfd, 0x00, 0x2a];
+        let body = add_calls(&body, &[call(1)]).unwrap();
+        let method = Method::parse(&body).unwrap();
+        let loop_end = method
+            .instructions
+            .iter()
+            .rposition(|one| one.opcode == Opcode::BRTRUE_S);
+        assert_eq!(
+            format!("{:?}", method.instructions[loop_end.unwrap()].operand),
+            "ShortInlineBrTarget(-3)"
+        );
+    }
+}

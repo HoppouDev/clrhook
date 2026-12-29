@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace MyApp;
 
@@ -150,6 +151,47 @@ static class Methods
     {
         result = "new";
         Console.WriteLine($"ran {number}");
+    }
+
+    // It returns from two places, one of them after a block, and can also end without a result.
+    internal static int Divide(int number)
+    {
+        if (number < 0)
+        {
+            return -1;
+        }
+        try
+        {
+            return 10 / number;
+        }
+        finally
+        {
+            Console.WriteLine("divided");
+        }
+    }
+
+    internal static string? NameOf(Player? player) => player?.Name;
+    internal static bool IsRed(Color color) => color == Color.Red;
+    internal static ref int First(int[] numbers) => ref numbers[0];
+    internal static Vector3 Scale(Vector3 vector, float factor) => vector * factor;
+    internal static Big Grow(long number) => new(number, new(1, 2, 3), true);
+
+    // It has local variables of its own, also one of the type that it returns.
+    internal static Hit Strike(Player source, int amount)
+    {
+        Hit hit = new() { Source = source };
+        for (int i = 0; i < amount; i++)
+        {
+            hit.Amount += i;
+            hit.Fatal = !hit.Fatal;
+        }
+        return hit;
+    }
+
+    internal static async Task<int> Wait(int number)
+    {
+        await Task.Yield();
+        return number * 2;
     }
 
     internal static void Panic(int number) => Console.WriteLine($"survived {number}");

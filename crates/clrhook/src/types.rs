@@ -68,9 +68,9 @@ pub unsafe trait Type {
     #[doc(hidden)]
     fn matches(cs_type: CsType<'_>) -> bool;
 
-    /// Returns whether it can stand for the type of a parameter, which `&mut T` can only do for those.
+    /// Returns the same for a parameter before the method runs, which is all that `&mut T` can stand for.
     #[doc(hidden)]
-    fn matches_parameter(cs_type: CsType<'_>) -> bool {
+    fn matches_before(cs_type: CsType<'_>) -> bool {
         Self::matches(cs_type)
     }
 
@@ -274,7 +274,7 @@ unsafe impl<T: Value> Type for &mut T {
         false
     }
 
-    fn matches_parameter(cs_type: CsType<'_>) -> bool {
+    fn matches_before(cs_type: CsType<'_>) -> bool {
         T::matches(cs_type)
     }
 
@@ -298,7 +298,7 @@ unsafe impl Type for &mut bool {
         false
     }
 
-    fn matches_parameter(cs_type: CsType<'_>) -> bool {
+    fn matches_before(cs_type: CsType<'_>) -> bool {
         bool::matches(cs_type)
     }
 

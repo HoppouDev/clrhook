@@ -2,12 +2,14 @@
 
 use std::{iter, ptr, slice};
 
-use clr_profiler_il::{ErrorKind, Signature, TypeSignature};
+use clr_profiler_il::{
+    ErrorKind, Signature, TypeSignature, compress_data, compress_token, uncompress_data,
+};
 use clr_profiler_sys::{
-    COR_FIELD_OFFSET, COR_PRF_MODULE_FLAGS, ClassID, CorMethodAttr, CorOpenFlags, CorTypeAttr,
-    HCORENUM, HRESULT, ICorProfilerInfo10, ICorProfilerModuleEnum, IMetaDataEmit, IMetaDataImport,
-    IUnknown, Interface, ModuleID, Token, ULONG, WCHAR, mdFieldDef, mdMethodDef, mdToken,
-    mdTypeDef,
+    COR_FIELD_OFFSET, COR_PRF_MODULE_FLAGS, ClassID, CorCallingConvention, CorElementType,
+    CorMethodAttr, CorOpenFlags, CorTypeAttr, HCORENUM, HRESULT, ICorProfilerInfo10,
+    ICorProfilerModuleEnum, IMetaDataEmit, IMetaDataImport, IUnknown, Interface, ModuleID, Token,
+    ULONG, WCHAR, mdFieldDef, mdMethodDef, mdToken, mdTypeDef,
 };
 use thiserror::Error;
 
@@ -20,6 +22,8 @@ const MAX_NAME: usize = 1024;
 const TYPE_DEF: u8 = 0x02;
 const TYPE_REF: u8 = 0x01;
 const TYPE_SPEC: u8 = 0x1b;
+/// The flag of the methods that .NET 11 calls runtime-async.
+const RUNTIME_ASYNC: u32 = 0x2000;
 
 /// Metadata that can't be read.
 #[derive(Debug, Error)]
@@ -67,6 +71,8 @@ pub(crate) struct Method<'a> {
     pub(crate) token: mdMethodDef,
     pub(crate) parameters: Vec<TypeSignature>,
     pub(crate) result: TypeSignature,
+    /// Whether the code returns what is in the task that the method returns.
+    pub(crate) is_runtime_async: bool,
 }
 
 /// How the objects of a class look in memory, or a struct.
@@ -333,7 +339,7 @@ impl Module {
         }
     }
 
-    pub(crate) fn describe_all(&self, signatures: &[TypeSignature]) -> String {
+    fn describe_all(&self, signatures: &[TypeSignature]) -> String {
         let names: Vec<_> = signatures.iter().map(|one| self.describe(one)).collect();
         names.join(", ")
     }
@@ -397,7 +403,38 @@ impl Module {
         }
     }
 
-    /// Returns a token for the signature of a call, which the module gets if it has none like it.
+    /// Adds a struct to the local variables of a method, and returns its index and a token for all of them.
+    pub(crate) fn add_local(
+        &self,
+        runtime: &ICorProfilerInfo10,
+        locals: Token,
+        added: Token,
+    ) -> Result<(u16, Token), Error> {
+        let invalid = || clr_profiler_il::Error::from(ErrorKind::InvalidSignature);
+        let kind = CorCallingConvention::IMAGE_CEE_CS_CALLCONV_LOCAL_SIG.bits();
+        let (none, mut old, mut len) = ([kind, 0], ptr::null(), 0);
+        let old = if locals.is_nil() {
+            &none
+        } else {
+            // SAFETY: There is room for the signature and its length.
+            check("GetSigFromToken", unsafe {
+                self.import
+                    .GetSigFromToken(locals.as_raw(), &mut old, &mut len)
+            })?;
+            // SAFETY: The call has returned a signature with its length, which lives as long as the module.
+            unsafe { slice::from_raw_parts(old, len as usize) }
+        };
+        let old = old.strip_prefix(&[kind]).ok_or_else(invalid)?;
+        let (count, len) = uncompress_data(old).ok_or_else(invalid)?;
+        let mut signature = vec![kind];
+        signature.extend(compress_data(count + 1).ok_or_else(invalid)?);
+        signature.extend(&old[len..]);
+        signature.push(CorElementType::ELEMENT_TYPE_VALUETYPE.0 as u8);
+        signature.extend(compress_token(added).ok_or_else(invalid)?);
+        Ok((count as u16, self.signature_token(runtime, &signature)?))
+    }
+
+    /// Returns a token for a signature, which the module gets if it has none like it.
     pub(crate) fn signature_token(
         &self,
         runtime: &ICorProfilerInfo10,
@@ -431,7 +468,8 @@ impl<'a> Class<'a> {
     }
 
     fn method(self, token: mdMethodDef) -> Result<Method<'a>, Error> {
-        let (mut attributes, mut signature, mut len) = (0, ptr::null(), 0);
+        let (mut attributes, mut flags) = (0, 0);
+        let (mut signature, mut len) = (ptr::null(), 0);
         // SAFETY: There is room for what is asked for, and the call may leave out the rest.
         check("GetMethodProps", unsafe {
             self.module.import.GetMethodProps(
@@ -444,7 +482,7 @@ impl<'a> Class<'a> {
                 &mut signature,
                 &mut len,
                 ptr::null_mut(),
-                ptr::null_mut(),
+                &mut flags,
             )
         })?;
         // SAFETY: The call has returned a signature with its length, which lives as long as the module.
@@ -461,6 +499,7 @@ impl<'a> Class<'a> {
             token,
             parameters,
             result: signature.return_type,
+            is_runtime_async: flags & RUNTIME_ASYNC != 0,
         })
     }
 
@@ -601,6 +640,10 @@ impl<'a> CsType<'a> {
         }
     }
 
+    pub(crate) fn describe(self) -> String {
+        self.module.describe(self.signature)
+    }
+
     /// Returns the type behind a `ref`, `out` or `in`.
     pub(crate) fn referenced(self) -> Option<Self> {
         match self.signature {
@@ -692,13 +735,18 @@ impl<'a> CsType<'a> {
 
     /// Returns whether it is a struct, which enums aren't.
     pub(crate) fn is_struct(self) -> bool {
-        matches!(
-            self.signature,
+        self.struct_token().is_some()
+    }
+
+    /// Returns the token of a struct.
+    pub(crate) fn struct_token(self) -> Option<Token> {
+        match self.signature {
             TypeSignature::Class {
                 value_type: true,
-                ..
-            }
-        ) && self.keyword().is_none()
+                token,
+            } if self.keyword().is_none() => Some(*token),
+            _ => None,
+        }
     }
 }
 

@@ -113,6 +113,20 @@ hooks! {
 
 After `Flow::Skip`, the later hooks of the method don't run either, and an `out` parameter keeps its old value.
 
+With `after` in front of the method, the function runs when the method returns, and takes the result before the parameters:
+
+```rust
+use clrhook::{Object, hooks};
+
+hooks! {
+    after "MyApp.Player:GetArmor" => fn on_armor(armor: i32, _player: Object) {
+        println!("{armor} armor");
+    }
+}
+```
+
+It can't change the result or the arguments, and it doesn't run when the method ends with an exception.
+
 Hooks run on the program's own threads, and the garbage collector waits for them.
 Give slow work to a Rust thread through a channel.
 The program's other threads go on meanwhile, so nothing should change an array or a `ref` that a hook is reading.
@@ -139,6 +153,8 @@ You can then attach the corrected library.
 - A method that is already running calls its hook from the next time on.
 - Parameters of a bare generic type such as `T` or of a generic struct such as `Span<T>` aren't possible, but other methods of generic classes are.
 - Fields can only be read, and only if they aren't static and their class isn't generic.
+- An `async` method returns its task as soon as it has to wait, so an `after` hook runs before the work is done.
+- `after` isn't possible for the runtime-async methods of .NET 11 and for methods with tail calls, which F# makes.
 - The runtime replaces some of its own methods with special machine code, such as `String.Length`, so their hooks never run.
 - `dotnet watch` keeps assemblies open for changes, and the runtime allows no hooks in them.
 

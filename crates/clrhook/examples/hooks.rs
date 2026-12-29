@@ -242,6 +242,53 @@ hooks! {
         println!("hook: {number} again");
     }
 
+    after "MyApp.Methods:Loop" => fn after_loop(count: i32) {
+        println!("hook: loop ended at {count}");
+    }
+
+    after "MyApp.Methods:Divide" => fn after_divide(result: i32, number: i32) {
+        println!("hook: {number} gives {result}");
+    }
+
+    after "MyApp.Methods:NameOf" => fn after_name(name: Option<Str>, _player: Option<Player>) {
+        println!("hook: {name:?}");
+    }
+
+    after "MyApp.Methods:IsRed" => fn after_is_red(is_red: bool, color: u8) {
+        println!("hook: {color} {is_red}");
+    }
+
+    after "MyApp.Methods:Scale" => fn after_scale(result: Vector3, vector: Vector3, factor: f32) {
+        println!("hook: {vector:?} * {factor} = {result:?}");
+    }
+
+    after "MyApp.Methods:Scale" => fn after_scale_again(
+        result: Vector3, _vector: Vector3, _factor: f32,
+    ) {
+        println!("hook: {result:?} again");
+    }
+
+    after "MyApp.Methods:Grow" => fn after_grow(big: Big, _number: i64) {
+        println!("hook: {big:?}");
+    }
+
+    after "MyApp.Methods:Strike" => fn after_strike(hit: Hit, _source: Player, amount: i32) {
+        println!("hook: {} after {amount}", describe(hit));
+    }
+
+    after "MyApp.Methods:First" => fn after_first(first: &Cell<i32>, _numbers: Object) {
+        first.set(first.get() + 100);
+    }
+
+    "MyApp.Methods:Wait" => fn on_wait(number: &mut i32) {
+        println!("hook: wait {number}");
+        *number += 1;
+    }
+
+    after "MyApp.Methods:Inner" => fn after_inner(name: Str, number: i32) {
+        println!("hook: {name} {number}");
+    }
+
     "MyApp.Methods:Panic" => fn on_panic(number: i32) -> Flow {
         assert_ne!(number, 13, "bad luck");
         println!("hook: {number}");

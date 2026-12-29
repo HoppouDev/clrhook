@@ -2,15 +2,15 @@
 
 use std::collections::BTreeMap;
 
-use clr_profiler_il::compress_data;
+use clr_profiler_il::{Instruction, MethodHeader, compress_data};
 use clr_profiler_sys::{
     COR_PRF_MONITOR, COR_PRF_REJIT_FLAGS, CorElementType, ICorProfilerInfo10, IUnknown, ModuleID,
     ULONG, mdMethodDef,
 };
 use thiserror::Error;
 
-use crate::body::{Call, Load, add_calls};
-use crate::hook::Hook;
+use crate::body::{Call, add_calls, has_tail_call};
+use crate::hook::{Hook, Parameter};
 use crate::layout::Layouts;
 use crate::metadata::{self, ClassError, CsType, Method, Program};
 use crate::object::{STRING_LEN, STRING_TEXT};
@@ -29,7 +29,7 @@ pub(crate) enum InstallError {
     #[error("{target}: the method can't be changed: {source}")]
     Body {
         target: &'static str,
-        source: clr_profiler_il::Error,
+        source: metadata::Error,
     },
 }
 
@@ -40,14 +40,20 @@ enum HookError {
     Colon,
     #[error("the class has no method {0} of its own")]
     NoMethod(String),
-    #[error("the hook takes ({hook}), but the method takes ({method})")]
-    Parameters { hook: String, method: String },
+    #[error("the hook takes ({0}), but the method takes ({1})")]
+    Before(String, String),
+    #[error("the hook takes ({0}), but after the method it can only read ({1})")]
+    After(String, String),
     #[error("the hook fits several overloads: ({0})")]
     SeveralMethods(String),
     #[error("the method has no .NET code to change, like all abstract and native methods")]
     NoCode,
     #[error("a hook can only skip methods that return nothing, but this one returns {0}")]
     Skip(String),
+    #[error("`after` isn't possible for methods with tail calls")]
+    TailCall,
+    #[error("`after` isn't possible for runtime-async methods")]
+    RuntimeAsync,
     #[error(transparent)]
     Class(#[from] ClassError),
     #[error(transparent)]
@@ -119,16 +125,42 @@ impl HookedMethod {
         method: &Method<'_>,
         hooks: &[&'static Hook],
     ) -> Result<Self, InstallError> {
-        let runtime = &program.runtime;
-        let calls: Vec<_> = hooks
-            .iter()
-            .map(|hook| call(hook, method, program))
-            .collect::<Result<_, CallError>>()?;
         let target = hooks.first().map_or("", |hook| hook.target);
-        let code = add_calls(method.code(runtime)?, &calls)
+        let code = new_code(program, method, hooks)
             .map_err(|source| InstallError::Body { target, source })?;
         Ok(Self { target, code })
     }
+}
+
+/// Returns the code of a method with the calls of its hooks.
+fn new_code(
+    program: &Program,
+    method: &Method<'_>,
+    hooks: &[&'static Hook],
+) -> Result<Vec<u8>, metadata::Error> {
+    let code = method.code(&program.runtime)?;
+    let (after, before): (Vec<_>, Vec<_>) = hooks.iter().partition(|hook| hook.after);
+    let result = CsType::new(program, method.module, &method.result);
+    let (local, locals) = match result.struct_token() {
+        Some(token) if !after.is_empty() => {
+            let locals = MethodHeader::parse(code)?.local_var_sig_tok();
+            let added = method.module.add_local(&program.runtime, locals, token)?;
+            (added.0, Some(added.1))
+        }
+        _ => (0, None),
+    };
+    let calls = |hooks: Vec<&&Hook>| -> Result<Vec<_>, CallError> {
+        let calls = hooks.iter().map(|hook| call(hook, method, program, local));
+        calls.collect()
+    };
+    Ok(add_calls(code, &calls(before)?, &calls(after)?, locals)?)
+}
+
+/// Where a method has what it hands over.
+#[derive(Clone, Copy)]
+enum Source {
+    Result,
+    Argument(u16),
 }
 
 /// The methods to change, each with its hooks.
@@ -171,48 +203,84 @@ fn find_method<'a>(hook: &Hook, program: &'a Program) -> Result<Method<'a>, Hook
     if methods.is_empty() {
         return Err(HookError::NoMethod(name.to_owned()));
     }
-    let overloads = describe(&methods);
+    let overloads = describe(hook, &methods, program);
     methods.retain(|method| fits(hook, method, program));
-    let several = describe(&methods);
+    let several = describe(hook, &methods, program);
     let method = methods.pop().ok_or_else(|| {
         let names: Vec<_> = hook.parameters.iter().map(|one| one.name).collect();
-        HookError::Parameters {
-            hook: names.join(", "),
-            method: overloads,
-        }
+        let mismatch = if hook.after {
+            HookError::After
+        } else {
+            HookError::Before
+        };
+        mismatch(names.join(", "), overloads)
     })?;
     if !methods.is_empty() {
         return Err(HookError::SeveralMethods(several));
     }
     let result = CsType::new(program, method.module, &method.result);
     if hook.can_skip && result.keyword() != Some("void") {
-        return Err(HookError::Skip(method.module.describe(&method.result)));
+        return Err(HookError::Skip(result.describe()));
     }
-    match method.code(&program.runtime) {
-        Ok(_) => Ok(method),
-        Err(_) => Err(HookError::NoCode),
+    let code = method.code(&program.runtime);
+    let code = code.map_err(|_| HookError::NoCode)?;
+    if hook.after && has_tail_call(code) {
+        return Err(HookError::TailCall);
     }
+    if hook.after && method.is_runtime_async {
+        return Err(HookError::RuntimeAsync);
+    }
+    Ok(method)
 }
 
-fn describe(methods: &[Method<'_>]) -> String {
-    let names: Vec<_> = methods
-        .iter()
-        .map(|method| method.module.describe_all(&method.parameters))
-        .collect();
+/// Returns what a method hands over to a hook, where the result comes first if there is one.
+fn handed_over<'a>(
+    hook: &Hook,
+    method: &'a Method<'_>,
+    program: &'a Program,
+) -> Vec<(Source, CsType<'a>)> {
+    let cs_type = |signature| CsType::new(program, method.module, signature);
+    let result = cs_type(&method.result);
+    let has_result = hook.after && result.keyword() != Some("void");
+    let arguments = method.parameters.iter().map(cs_type);
+    has_result
+        .then_some((Source::Result, result))
+        .into_iter()
+        .chain((0..).map(Source::Argument).zip(arguments))
+        .collect()
+}
+
+fn describe(hook: &Hook, methods: &[Method<'_>], program: &Program) -> String {
+    let describe = |method| {
+        let types = handed_over(hook, method, program);
+        let names: Vec<_> = types.iter().map(|(_, one)| one.describe()).collect();
+        names.join(", ")
+    };
+    let names: Vec<_> = methods.iter().map(describe).collect();
     names.join(") or (")
 }
 
 fn fits(hook: &Hook, method: &Method<'_>, program: &Program) -> bool {
-    hook.parameters.len() == method.parameters.len()
-        && hook
-            .parameters
-            .iter()
-            .zip(&method.parameters)
-            .all(|(rust, cs)| (rust.matches)(CsType::new(program, method.module, cs)))
+    let types = handed_over(hook, method, program);
+    let matches = |(rust, (_, cs_type)): (&Parameter, _)| {
+        if hook.after {
+            (rust.matches)(cs_type)
+        } else {
+            (rust.matches_before)(cs_type)
+        }
+    };
+    hook.parameters.len() == types.len() && hook.parameters.iter().zip(types).all(matches)
 }
 
 /// Returns the call of a hook that fits, whose signature ECMA-335 encodes like that of a static method.
-fn call(hook: &Hook, method: &Method<'_>, program: &Program) -> Result<Call, CallError> {
+///
+/// `local` is the index of a variable for the result of the method, if that is a struct.
+fn call(
+    hook: &Hook,
+    method: &Method<'_>,
+    program: &Program,
+    local: u16,
+) -> Result<Call, CallError> {
     let count = compress_data(hook.parameters.len() as u32)
         .expect("a function should have fewer parameters than fit into 29 bits");
     let result = if hook.can_skip {
@@ -223,25 +291,34 @@ fn call(hook: &Hook, method: &Method<'_>, program: &Program) -> Result<Call, Cal
     let mut signature = vec![0];
     signature.extend(count);
     signature.push(result.0 as u8);
-    let mut arguments = Vec::new();
-    for (parameter, cs_type) in hook.parameters.iter().zip(&method.parameters) {
-        let cs_type = CsType::new(program, method.module, cs_type);
+    let mut loads = Vec::new();
+    let types = handed_over(hook, method, program);
+    for (parameter, (source, cs_type)) in hook.parameters.iter().zip(types) {
+        // A `ref` is an address already.
         let is_ref = cs_type.referenced().is_some();
-        let by_address = is_ref || cs_type.is_struct() || parameter.raw == ADDRESS;
-        signature.extend(if by_address { ADDRESS } else { parameter.raw });
-        // The argument for a `ref` is an address already.
-        arguments.push(if by_address && !is_ref {
-            Load::Address
+        let needs_address = !is_ref && (cs_type.is_struct() || parameter.raw == ADDRESS);
+        signature.extend(if is_ref || needs_address {
+            ADDRESS
         } else {
-            Load::Value
+            parameter.raw
         });
+        match (source, needs_address) {
+            (Source::Argument(index), false) => loads.push(Instruction::ldarg(index)),
+            (Source::Argument(index), true) => loads.push(Instruction::ldarga(index)),
+            (Source::Result, false) => loads.push(Instruction::dup()),
+            (Source::Result, true) => loads.extend([
+                Instruction::dup(),
+                Instruction::stloc(local),
+                Instruction::ldloca(local),
+            ]),
+        }
     }
     Ok(Call {
         function: (hook.function)(),
         signature: method
             .module
             .signature_token(&program.runtime, &signature)?,
-        arguments,
+        loads,
         can_skip: hook.can_skip,
     })
 }

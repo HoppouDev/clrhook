@@ -98,6 +98,27 @@ static class Program
             case "changes":
                 Methods.Change(1, 2, 3, 4.5f, 5.5, false, 'g', Color.Red, new(1, 2, 3), new(4, new(5, 6, 7), false), 8);
                 break;
+            case "results":
+                Console.WriteLine($"{Methods.Divide(-5)} {Methods.Divide(5)}");
+                try
+                {
+                    Methods.Divide(0);
+                }
+                catch (DivideByZeroException)
+                {
+                    Console.WriteLine("no result");
+                }
+                Console.WriteLine($"{Methods.NameOf(new("Ida"))} {Methods.NameOf(null)}");
+                Console.WriteLine($"{Methods.IsRed(Color.Red)} {Methods.IsRed(Color.Green)}");
+                Console.WriteLine($"{Methods.Scale(new(1, 2, 3), 0.5f)} {Methods.Grow(4)}");
+                Console.WriteLine($"{Methods.Strike(new("Jo"), 3)} {Methods.Strike(new("Kim"), 0)}");
+                int[] numbers = [1, 2];
+                Methods.First(numbers)++;
+                Console.WriteLine(string.Join(' ', numbers));
+                break;
+            case "async":
+                Console.WriteLine(Methods.Wait(4).Result);
+                break;
             case "collections":
                 Methods.Collect();
                 break;

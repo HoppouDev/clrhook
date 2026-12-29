@@ -390,6 +390,7 @@ fn runs_hooks_once_and_in_order() {
             "hook: again 2",
             "2 left",
             "1 left",
+            "hook: loop ended at 0",
             "hook: loop 0",
             "hook: again -1",
             "hook: try 0",
@@ -416,8 +417,70 @@ fn reaches_a_method_that_was_inlined() {
     on_every_runtime(|_, mut app| {
         assert_eq!(app.run("inline"), ["Outer"]);
         app.attach(&hooks).unwrap();
-        assert_eq!(app.run("call"), ["hook: inner 2", "Inner"]);
+        assert_eq!(app.run("call"), ["hook: inner 2", "hook: Inner 2", "Inner"]);
     });
+}
+
+#[test]
+fn hands_over_results_wherever_a_method_returns() {
+    let own = |numbers| {
+        [
+            "divided",
+            "-1 2",
+            "divided",
+            "no result",
+            "Ida ",
+            "True False",
+            "<0.5, 1, 1.5> Big { A = 4, Inner = (1 2 3), Flag = True }",
+            "(Jo 3 True) (Kim 0 False)",
+            numbers,
+        ]
+    };
+    let [
+        divided,
+        minus_two,
+        _,
+        no_result,
+        names,
+        colors,
+        structs,
+        hits,
+        numbers,
+    ] = own("102 2");
+    check_change(
+        "results",
+        &own("2 2"),
+        &[
+            "hook: -5 gives -1",
+            divided,
+            "hook: 5 gives 2",
+            minus_two,
+            divided,
+            no_result,
+            "hook: a new player",
+            "hook: Some(\"Ida\")",
+            "hook: None",
+            names,
+            "hook: 0 true",
+            "hook: 200 false",
+            colors,
+            "hook: Vector3 { x: 1.0, y: 2.0, z: 3.0 } * 0.5 = Vector3 { x: 0.5, y: 1.0, z: 1.5 }",
+            "hook: Vector3 { x: 0.5, y: 1.0, z: 1.5 } again",
+            "hook: Big { a: 4, inner: Position { layer: 1, x: 2.0, y: 3 }, flag: 1 }",
+            structs,
+            "hook: a new player",
+            "hook: (Some(\"Jo\") 3 true) after 3",
+            "hook: a new player",
+            "hook: (Some(\"Kim\") 0 false) after 0",
+            hits,
+            numbers,
+        ],
+    );
+}
+
+#[test]
+fn changes_arguments_of_async_methods() {
+    check_change("async", &["8"], &["hook: wait 4", "10"]);
 }
 
 #[test]
@@ -440,15 +503,20 @@ fn lists_every_mistake_and_takes_the_corrected_library() {
         let file = file.with_extension(runtime);
         fs::copy(&mistakes, &file).unwrap();
         let error = app.attach(&file).unwrap_err();
-        // Which assemblies have the class depends on the version of .NET.
-        let (several, others): (Vec<_>, Vec<_>) = error
-            .lines()
-            .partition(|line| line.starts_with("System.SR"));
-        assert!(
-            several
-                .concat()
-                .contains("System.Private.CoreLib, System.Console")
-        );
+        // Which assemblies have the class and how async methods work depends on the version of .NET.
+        let (differing, others): (Vec<_>, Vec<_>) = error.lines().partition(|line| {
+            ["System.SR:Format", "MyApp.Methods:Wait"]
+                .iter()
+                .any(|one| line.starts_with(one))
+        });
+        assert!(differing[0].contains("System.Private.CoreLib, System.Console"));
+        let wait = "MyApp.Methods:Wait: `after` isn't possible for runtime-async methods";
+        let expected = if major(runtime) < 11 {
+            &[][..]
+        } else {
+            &[wait]
+        };
+        assert_eq!(&differing[1..], expected);
         assert_eq!(
             others,
             [
@@ -469,6 +537,8 @@ fn lists_every_mistake_and_takes_the_corrected_library() {
                 "MyApp.Methods:Meet: the hook takes (Interface, Generic, Option<Object>), but the method takes (MyApp.Entity, MyApp.IEntity, object)",
                 "MyApp.Player:Greet: the hook takes (NoStruct, Object), but the method takes (MyApp.Player, MyApp.Player)",
                 "MyApp.Methods:Inner: a hook can only skip methods that return nothing, but this one returns string",
+                "MyApp.Methods:Divide: the hook takes (i64, i32), but after the method it can only read (int, int)",
+                "MyApp.Methods:Loop: the hook takes (&mut i32), but after the method it can only read (int)",
                 "MyApp.Positon: the program has loaded no assembly with the class MyApp.Positon",
                 "MyApp.Position: the field x is of the type double, not f32",
                 "MyApp.Position: there is no field z, or it is static",

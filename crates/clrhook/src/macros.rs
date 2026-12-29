@@ -2,7 +2,7 @@
 
 /// Declares the hooks of a library, which can use it only once.
 ///
-/// Each hook is a function that runs whenever its method starts.
+/// Each hook is a function that runs whenever its method starts or returns.
 /// It takes all of the method's parameters, after the object if the method isn't static.
 /// Their types pick the overload.
 ///
@@ -18,6 +18,17 @@
 ///
 /// A hook that returns a [`Flow`](crate::Flow) decides whether the method runs, which must be one that returns nothing.
 ///
+/// With `after` in front of the method, the function runs when the method returns.
+/// It takes the result first, unless there is none, and can't change that or the arguments:
+///
+/// ```
+/// clrhook::hooks! {
+///     after "MyApp.Player:GetArmor" => fn on_armor(armor: i32, _player: clrhook::Object) {
+///         println!("{armor} armor");
+///     }
+/// }
+/// ```
+///
 /// A nested class is written as `MyApp.Player+Stats` and a constructor as `MyApp.Player:.ctor`.
 /// Where several assemblies have the class, one of them goes in front, such as `MyApp!MyApp.Player:TakeDamage`.
 ///
@@ -25,9 +36,11 @@
 /// The method then runs as if it had no hook.
 #[macro_export]
 macro_rules! hooks {
+    (@after) => { false };
+    (@after after) => { true };
     ($(
         $(#[$attribute:meta])*
-        $target:literal => fn $hook:ident($($parameter:ident: $type:ty),* $(,)?)
+        $($when:ident)? $target:literal => fn $hook:ident($($parameter:ident: $type:ty),* $(,)?)
         $(-> $outcome:ty)? $body:block
     )+) => {
         $($(#[$attribute])* fn $hook($($parameter: $type),*) $(-> $outcome)? $body)+
@@ -54,8 +67,9 @@ macro_rules! hooks {
                     enter as *const ()
                 },
                 parameters: &[$($crate::private::Parameter::new::<$type>(stringify!($type))),*],
+                after: $crate::hooks!(@after $($when)?),
                 can_skip: [$(<$outcome as $crate::private::Outcome>::CAN_SKIP,)? false][0],
-            }),+];
+            }.checked()),+];
             // SAFETY: The runtime passes an interface to read and room for the object.
             unsafe { $crate::private::class_object(HOOKS, interface, object) }
         }

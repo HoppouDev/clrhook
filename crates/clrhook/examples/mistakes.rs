@@ -115,5 +115,8 @@ hooks! {
     "MyApp.Methods:Inner" => fn no_result(_number: i32) -> Flow {
         Flow::Skip
     }
+    after "MyApp.Methods:Divide" => fn wrong_result(_result: i64, _number: i32) {}
+    after "MyApp.Methods:Loop" => fn too_late(_count: &mut i32) {}
+    after "MyApp.Methods:Wait" => fn no_task(_task: Object, _number: i32) {}
     "MyApp.Methods:Loop" => fn no_mistake(_count: i32) {}
 }

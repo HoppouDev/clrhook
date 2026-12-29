@@ -15,6 +15,8 @@ pub struct Hook {
     pub function: fn() -> *const (),
     /// What the function takes, in the order of the method's parameters.
     pub parameters: &'static [Parameter],
+    /// Whether the function runs when the method returns, and takes the result first.
+    pub after: bool,
     /// Whether the function decides whether the method runs.
     pub can_skip: bool,
 }
@@ -26,7 +28,25 @@ pub struct Parameter {
     pub(crate) name: &'static str,
     pub(crate) raw: &'static [u8],
     pub(crate) matches: fn(CsType<'_>) -> bool,
+    /// The same before the method runs, when a hook can also change its arguments.
+    pub(crate) matches_before: fn(CsType<'_>) -> bool,
     pub(crate) prepare: fn(&mut Layouts<'_>),
+}
+
+impl Hook {
+    /// Checks the hook while its library is compiled, where a panic ends the build.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the hook runs after its method but wants to decide whether that runs.
+    #[must_use]
+    pub const fn checked(self) -> Self {
+        assert!(
+            !(self.after && self.can_skip),
+            "an `after` hook can't return a `Flow`, because the method has already run"
+        );
+        self
+    }
 }
 
 impl Parameter {
@@ -36,7 +56,8 @@ impl Parameter {
         Self {
             name,
             raw: T::RAW,
-            matches: T::matches_parameter,
+            matches: T::matches,
+            matches_before: T::matches_before,
             prepare: T::prepare,
         }
     }

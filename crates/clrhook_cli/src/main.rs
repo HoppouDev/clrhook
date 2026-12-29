@@ -4,12 +4,14 @@
 
 mod ipc;
 
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use clap::{Args, Parser, Subcommand};
+use tempfile::NamedTempFile;
 
 /// Calls Rust functions when methods of a running .NET program run.
 #[derive(Parser)]
@@ -47,7 +49,12 @@ fn attach(pid: u32, library: &Path) -> anyhow::Result<()> {
     let mut stream = UnixStream::connect(&socket)
         .with_context(|| format!("can't connect to {}", socket.display()))?;
     stream.set_read_timeout(Some(ipc::TIMEOUT))?;
-    ipc::attach(&mut stream, &library, &[])?;
+    let report = NamedTempFile::new().context("can't create a file for the library's report")?;
+    let attached = ipc::attach(&mut stream, &library, report.path().as_os_str().as_bytes());
+    let problems = fs::read_to_string(&report).context("can't read the library's report")?;
+    // The library knows the reason, while the runtime only says that something failed.
+    ensure!(problems.is_empty(), "{}", problems.trim_end());
+    attached?;
     println!("{} is active in process {pid}", library.display());
     Ok(())
 }

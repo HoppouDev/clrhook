@@ -5,5 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[[example]]
+crate-type = ["cdylib"]
+name = "hooks"
+
+[dependencies]
+clr-profiler-sys.workspace = true
+thiserror.workspace = true
+
 [lints]
 workspace = true

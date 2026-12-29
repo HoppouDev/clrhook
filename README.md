@@ -27,6 +27,7 @@ A program takes only one hook library or other profiler, until it is restarted.
 ## Development
 
 [AGENTS.md](AGENTS.md) has the rules and the layout of the code, and [STYLE.md](STYLE.md) its style and the checks that every commit has to pass.
+The tests need the .NET 11 SDK, and also run on .NET 9 and 10 where those are installed.
 
 ## License
 

@@ -19,6 +19,12 @@ jobs:
         with:
           fetch-depth: 0 # Lets cog check every commit message.
           persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            9.0.x
+            10.0.x
+            11.0.x
       # rustup installs the toolchain pinned in rust-toolchain.toml.
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
@@ -28,6 +34,12 @@ jobs:
           RUSTDOCFLAGS: -D warnings
       - run: sh scripts/check-punctuation.sh
       - run: sh scripts/check-comments.sh
+      - name: Unsafe code
+        run: |
+          rustup toolchain install nightly --profile minimal --component miri --component rust-src
+          cargo +nightly miri test -p clrhook --lib
+        env:
+          MIRIFLAGS: -Zmiri-disable-isolation
       - name: Dependencies
         run: |
           cargo install cargo-deny --locked --version 0.22.3

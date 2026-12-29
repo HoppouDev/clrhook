@@ -111,6 +111,9 @@ static class Methods
     internal static void Numbers(sbyte a, byte b, short c, ushort d, int e, uint f, long g, ulong h, nint i, nuint j, float k, double l, bool m, char n, Color o, DayOfWeek p) =>
         Console.WriteLine($"{a} {b} {c} {d} {e} {f} {g} {h} {i} {j} {k} {l} {m} {n} {o} {p}");
 
+    internal static void Change(sbyte a, ushort b, long c, float d, double e, bool f, char g, Color h, Position i, Big j, int k) =>
+        Console.WriteLine($"{a} {b} {c} {d} {e} {f} {g} {h} {i} {j} {k}");
+
     internal static void Pick(int number) => Console.WriteLine($"int {number}");
     internal static void Pick(long number) => Console.WriteLine($"long {number}");
     internal static void Pick(char letter) => Console.WriteLine($"char {letter}");

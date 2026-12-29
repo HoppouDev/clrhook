@@ -51,6 +51,7 @@ class! {
         count = "Count": i32,
         tag = "Tag": Option<Str>,
         health = "Health": f32,
+        level = "Level": &mut i32,
         friend = "Friend": Option<Unbound>,
         last = "Last": WrongHit,
     }
@@ -102,6 +103,9 @@ hooks! {
     ) {}
     "MyApp.Position:Move" => fn wrong_fields_again(_position: &Cell<WrongFields>, _distance: i16) {}
     "MyApp.Methods:Unions" => fn wrong_places(_union: WrongPlaces) {}
+    "MyApp.Methods:References" => fn wrong_references(
+        _number: &mut i32, _result: &f64, _position: &WrongFields, _text: &Option<Str>, _color: &u8,
+    ) {}
     "MyApp.Player:Follow" => fn wrong_player(_player: WrongPlayer, _other: Unrelated) {}
     "MyApp.Methods:Team" => fn wrong_players(_players: &[Option<Unrelated>]) {}
     "MyApp.Methods:Meet" => fn no_classes(

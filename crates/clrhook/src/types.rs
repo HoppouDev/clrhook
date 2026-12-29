@@ -68,6 +68,12 @@ pub unsafe trait Type {
     #[doc(hidden)]
     fn matches(cs_type: CsType<'_>) -> bool;
 
+    /// Returns whether it can stand for the type of a parameter, which `&mut T` can only do for those.
+    #[doc(hidden)]
+    fn matches_parameter(cs_type: CsType<'_>) -> bool {
+        Self::matches(cs_type)
+    }
+
     /// Looks up the classes and structs that it consists of in the program.
     #[doc(hidden)]
     fn prepare(_layouts: &mut Layouts<'_>) {}
@@ -232,9 +238,9 @@ unsafe impl<T: Element> Type for &T {
         T::prepare(layouts);
     }
 
-    unsafe fn load<'call>(raw: Self::Raw, scope: Scope<'call>) -> Option<&'call T::During<'call>> {
-        // SAFETY: The caller guarantees such a type.
-        unsafe { referenced(raw, scope) }
+    unsafe fn load<'call>(raw: Self::Raw, _scope: Scope<'call>) -> Option<&'call T::During<'call>> {
+        // SAFETY: The caller guarantees such a type, which stays there during the call.
+        Some(unsafe { aligned(raw?).as_ref() })
     }
 }
 
@@ -252,26 +258,67 @@ unsafe impl<T: Value> Type for &Cell<T> {
         T::prepare(layouts);
     }
 
-    unsafe fn load<'call>(raw: Self::Raw, scope: Scope<'call>) -> Option<&'call Cell<T>> {
+    unsafe fn load<'call>(raw: Self::Raw, _scope: Scope<'call>) -> Option<&'call Cell<T>> {
         // SAFETY: The caller guarantees such a type, and a `Cell` looks the same.
-        unsafe { referenced(raw, scope) }
+        Some(unsafe { aligned(raw?).as_ref() })
     }
 }
 
-/// Returns what is at an address that a method has handed over, unless that is null.
-///
-/// # Safety
-///
-/// There must be a `T` at the address as long as the scope lasts.
-unsafe fn referenced<'call, T>(
-    address: Option<NonNull<()>>,
-    _scope: Scope<'call>,
-) -> Option<&'call T> {
-    let target = address?.cast::<T>();
+// SAFETY: The method hands over the address of its own argument, which nothing else uses during the call.
+unsafe impl<T: Value> Type for &mut T {
+    type Raw = Option<NonNull<()>>;
+    type During<'call> = &'call mut T;
+    const RAW: &'static [u8] = ADDRESS;
+
+    fn matches(_cs_type: CsType<'_>) -> bool {
+        false
+    }
+
+    fn matches_parameter(cs_type: CsType<'_>) -> bool {
+        T::matches(cs_type)
+    }
+
+    fn prepare(layouts: &mut Layouts<'_>) {
+        T::prepare(layouts);
+    }
+
+    unsafe fn load<'call>(raw: Self::Raw, _scope: Scope<'call>) -> Option<&'call mut T> {
+        // SAFETY: The caller guarantees such an argument.
+        Some(unsafe { aligned(raw?).as_mut() })
+    }
+}
+
+// SAFETY: The method hands over the address of its own argument, which nothing else uses during the call.
+unsafe impl Type for &mut bool {
+    type Raw = Option<NonNull<()>>;
+    type During<'call> = &'call mut bool;
+    const RAW: &'static [u8] = ADDRESS;
+
+    fn matches(_cs_type: CsType<'_>) -> bool {
+        false
+    }
+
+    fn matches_parameter(cs_type: CsType<'_>) -> bool {
+        bool::matches(cs_type)
+    }
+
+    unsafe fn load<'call>(raw: Self::Raw, _scope: Scope<'call>) -> Option<&'call mut bool> {
+        let byte = raw?.cast::<u8>();
+        // SAFETY: The caller guarantees such an argument, which is a byte with any value.
+        let value = unsafe { byte.read() } != 0;
+        // SAFETY: The same argument then has one of the two values that Rust knows.
+        unsafe { byte.cast().write(value) };
+        // SAFETY: It is a `bool` for Rust from now on.
+        Some(unsafe { byte.cast().as_mut() })
+    }
+}
+
+/// Checks that Rust can use an address of the program as a reference.
+fn aligned<T>(address: NonNull<()>) -> NonNull<T> {
+    let target = address.cast::<T>();
     assert!(
         target.is_aligned(),
         "a field of a packed struct can't be a reference in Rust"
     );
-    // SAFETY: The caller guarantees the rest.
-    Some(unsafe { target.as_ref() })
+    target
 }

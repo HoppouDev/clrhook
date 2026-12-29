@@ -95,6 +95,9 @@ static class Program
                 Console.WriteLine($"{number} {result} {position} {text} {color}");
                 position.Move(10);
                 break;
+            case "changes":
+                Methods.Change(1, 2, 3, 4.5f, 5.5, false, 'g', Color.Red, new(1, 2, 3), new(4, new(5, 6, 7), false), 8);
+                break;
             case "collections":
                 Methods.Collect();
                 break;

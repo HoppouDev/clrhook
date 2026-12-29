@@ -46,6 +46,7 @@ Then the installation adds the call to a copy of the method's code: the argument
 The default managed calling convention of that `calli` equals the C calling convention for the types in use, and doesn't tell the garbage collector that it may run.
 So objects can't move while a hook runs, but the collector has to wait for it.
 A struct is handed over by its address, because the rules for passing one in registers are complicated and differ between types.
+So is every argument that a hook takes as `&mut T`, which makes it write to the method's own copy.
 The lifetime `'call` keeps everything that a hook gets from outliving the call.
 
 `Installation::activate` asks the runtime to recompile the methods, together with those that have them inlined.

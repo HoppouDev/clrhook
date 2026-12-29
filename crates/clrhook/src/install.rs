@@ -215,10 +215,11 @@ fn call(hook: &Hook, method: &Method<'_>, program: &Program) -> Result<Call, Cal
     let mut arguments = Vec::new();
     for (parameter, cs_type) in hook.parameters.iter().zip(&method.parameters) {
         let cs_type = CsType::new(program, method.module, cs_type);
+        let is_ref = cs_type.referenced().is_some();
+        let by_address = is_ref || cs_type.is_struct() || parameter.raw == ADDRESS;
+        signature.extend(if by_address { ADDRESS } else { parameter.raw });
         // The argument for a `ref` is an address already.
-        let is_address = cs_type.is_struct() || cs_type.referenced().is_some();
-        signature.extend(if is_address { ADDRESS } else { parameter.raw });
-        arguments.push(if cs_type.is_struct() {
+        arguments.push(if by_address && !is_ref {
             Load::Address
         } else {
             Load::Value

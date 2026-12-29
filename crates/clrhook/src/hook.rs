@@ -34,7 +34,7 @@ impl Parameter {
         Self {
             name,
             raw: T::RAW,
-            matches: T::matches,
+            matches: T::matches_parameter,
             prepare: T::prepare,
         }
     }

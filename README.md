@@ -56,8 +56,11 @@ The function takes all of the method's parameters, after the object itself if th
 | class or interface | a type declared with `class!`, or `Object` for any object |
 | any object that can be null | `Option`, such as `Option<Str>` |
 | `ref`, `out` or `in` | `&T` to read it, or `&Cell<T>` to change a number or struct |
+| number, `bool` or struct to change | `&mut T`, such as `&mut i32` |
 
 In an array or behind a reference, a `bool` is a `u8`, and objects are always an `Option`, as in `&[Option<Str>]`.
+
+A `&mut T` is the method's own argument, so the method and all later hooks get what the hook writes there.
 
 `class!` declares a class with the fields that you want to read, and `value!` a struct with all of its fields:
 
@@ -88,6 +91,7 @@ Where C# has a base class, an interface or `object`, the hook can still take a `
 An `Option<Player>` is `None` for any other object.
 
 When a hook panics, or gets a null or an object of another class without `Option`, a message goes to the program's stderr and the method runs as usual.
+What the hook has changed before a panic stays changed.
 
 Hooks run on the program's own threads, and the garbage collector waits for them.
 Give slow work to a Rust thread through a channel.

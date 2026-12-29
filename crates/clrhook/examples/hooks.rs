@@ -186,6 +186,25 @@ hooks! {
         position.set(Position { x: -0.5, ..position.get() });
     }
 
+    #[expect(clippy::too_many_arguments, reason = "the method has as many")]
+    "MyApp.Methods:Change" => fn on_change(
+        a: &mut i8, b: &mut u16, c: &mut i64, d: &mut f32, e: &mut f64, f: &mut bool, g: &mut u16,
+        h: &mut u8, i: &mut Position, j: &mut Big, k: &mut i32,
+    ) {
+        println!("hook: {a} {b} {c} {d} {e} {f} {g} {h} {i:?} {j:?} {k}");
+        (*a, *b, *c, *d, *e) = (-1, 65535, -1, -0.5, 1e300);
+        (*f, *g, *h) = (!*f, 0xe9, 200);
+        (i.x, j.inner.y, j.flag) = (0.25, -7, 1);
+        *k *= -100_000;
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the method has as many")]
+    "MyApp.Methods:Change" => fn on_change_again(
+        a: i8, b: u16, c: i64, d: f32, e: f64, f: bool, g: u16, h: u8, i: Position, j: Big, k: i32,
+    ) {
+        println!("hook: {a} {b} {c} {d} {e:e} {f} {g} {h} {i:?} {j:?} {k}");
+    }
+
     "MyApp.Methods:Check" => fn on_check(text: Str, numbers: &[i64]) {
         if CHECKS.fetch_add(1, Ordering::Relaxed) == 0 {
             println!("hook: checks");
@@ -199,8 +218,9 @@ hooks! {
         }
     }
 
-    "MyApp.Methods:Loop" => fn on_loop(count: i32) {
+    "MyApp.Methods:Loop" => fn on_loop(count: &mut i32) {
         println!("hook: loop {count}");
+        *count -= 1;
     }
 
     "MyApp.Methods:Loop" => fn on_loop_again(count: i32) {

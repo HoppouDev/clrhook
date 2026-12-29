@@ -152,18 +152,22 @@ fn on_every_runtime(test: impl Fn(&str, App) + Sync) {
     });
 }
 
-/// Compares what a scenario prints with the hooks to `expected`, on every version of .NET.
+/// Compares what a scenario prints with hooks that change nothing to `expected`, on every version of .NET.
 ///
-/// Without the lines of the hooks, it has to print the same as before the attach.
+/// Without the lines of the hooks, it has to be the same as before the attach.
 fn check(scenario: &str, expected: &[&str]) {
+    let is_own = |line: &&str| !line.starts_with("hook: ") && !line.starts_with("clrhook: ");
+    let before: Vec<_> = expected.iter().copied().filter(is_own).collect();
+    check_change(scenario, &before, expected);
+}
+
+/// Compares what a scenario prints before the attach and with the hooks, on every version of .NET.
+fn check_change(scenario: &str, before: &[&str], after: &[&str]) {
     let hooks = library("hooks");
     on_every_runtime(|_, mut app| {
-        let before = app.run(scenario);
+        assert_eq!(app.run(scenario), before);
         app.attach(&hooks).unwrap();
-        let mut after = app.run(scenario);
-        assert_eq!(after, expected);
-        after.retain(|line| !line.starts_with("hook: ") && !line.starts_with("clrhook: "));
-        assert_eq!(after, before);
+        assert_eq!(app.run(scenario), after);
     });
 }
 
@@ -333,6 +337,19 @@ fn reads_and_changes_what_references_lead_to() {
 }
 
 #[test]
+fn changes_arguments_for_later_hooks_and_the_method() {
+    check_change(
+        "changes",
+        &["1 2 3 4.5 5.5 False g Red (1 2 3) Big { A = 4, Inner = (5 6 7), Flag = False } 8"],
+        &[
+            "hook: 1 2 3 4.5 5.5 false 103 0 Position { layer: 1, x: 2.0, y: 3 } Big { a: 4, inner: Position { layer: 5, x: 6.0, y: 7 }, flag: 0 } 8",
+            "hook: -1 65535 -1 -0.5 1e300 true 233 200 Position { layer: 1, x: 0.25, y: 3 } Big { a: 4, inner: Position { layer: 5, x: 6.0, y: -7 }, flag: 1 } -800000",
+            "-1 65535 -1 -0.5 1E+300 True é Green (1 0.25 3) Big { A = 4, Inner = (5 6 -7), Flag = True } -800000",
+        ],
+    );
+}
+
+#[test]
 fn keeps_objects_in_place_during_garbage_collections() {
     check("collections", &["hook: checks", "collected"]);
 }
@@ -357,12 +374,12 @@ fn finds_constructors_properties_and_nested_and_generic_classes() {
 
 #[test]
 fn runs_hooks_once_and_in_order() {
-    check(
+    check_change(
         "bodies",
+        &["3 left", "2 left", "1 left", "no result", "2"],
         &[
             "hook: loop 3",
-            "hook: again 3",
-            "3 left",
+            "hook: again 2",
             "2 left",
             "1 left",
             "hook: try 0",
@@ -426,6 +443,7 @@ fn lists_every_mistake_and_takes_the_corrected_library() {
                 "MyApp.Methods:Spans: the hook takes (usize, i32), but the method takes (System.Span<int>, System.Nullable<int>)",
                 "MyApp.Methods:Text: the hook takes (Option<WrongName>), but the method takes (string)",
                 "MyApp.Methods:Arrays: the hook takes (&[u32], &[u8], &[WrongFields], Object), but the method takes (int[], bool[], MyApp.Position[], string[])",
+                "MyApp.Methods:References: the hook takes (&mut i32, &f64, &WrongFields, &Option<Str>, &u8), but the method takes (ref int, ref double, ref MyApp.Position, ref string, ref MyApp.Color)",
                 "MyApp.Player:Follow: the hook takes (WrongPlayer, Unrelated), but the method takes (MyApp.Player, MyApp.Player)",
                 "MyApp.Methods:Team: the hook takes (&[Option<Unrelated>]), but the method takes (MyApp.Player[])",
                 "MyApp.Methods:Meet: the hook takes (Interface, Generic, Option<Object>), but the method takes (MyApp.Entity, MyApp.IEntity, object)",
@@ -439,6 +457,7 @@ fn lists_every_mistake_and_takes_the_corrected_library() {
                 "MyApp.Player: there is no field Count, or it is static",
                 "MyApp.Player: the field Tag is of the type T, not Option<Str>",
                 "MyApp.Player: the field Health is of the type double, not f32",
+                "MyApp.Player: the field Level is of the type int, not &mut i32",
                 "MyApp.Player: the field Friend is of the type MyApp.Entity, not Option<Unbound>",
                 "MyApp.Box`1: generic classes aren't possible, so use `Object`",
                 "MyApp.Hit: the field Source is of the type MyApp.Player, not Option<Hidden>",

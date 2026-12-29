@@ -8,6 +8,11 @@ edition = "2024"
 rust-version = "1.100.1"
 license = "MIT"
 
+[workspace.dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+tempfile = "3.27.0"
+
 [workspace.lints.clippy]
 # Lint exceptions
 allow_attributes = "warn"

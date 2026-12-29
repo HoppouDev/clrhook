@@ -11,6 +11,19 @@ Unity, native AOT and .NET Framework have no such command, so it can't enter the
 > Anti-cheat software may detect clrhook and the libraries built with it.
 > Use it at your own discretion, because it comes with no warranty and its authors are not liable for what you do with it.
 
+## Attach a hook library
+
+Build the command and give it the process ID of the program and your library:
+
+```bash
+cargo build --release
+target/release/clrhook attach 1234 libhooks.so
+```
+
+Run it as the same user as the program and with the same `TMPDIR`, because the runtime's socket is there.
+A program started with [`DOTNET_EnableDiagnostics=0`](https://learn.microsoft.com/dotnet/core/runtime-config/debugging-profiling) has no such socket and can't be entered.
+A program takes only one hook library or other profiler, until it is restarted.
+
 ## Development
 
 [AGENTS.md](AGENTS.md) has the rules and the layout of the code, and [STYLE.md](STYLE.md) its style and the checks that every commit has to pass.

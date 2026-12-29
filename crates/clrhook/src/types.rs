@@ -20,10 +20,26 @@ pub const ADDRESS: &[u8] = &[
 pub struct Scope<'call>(PhantomData<&'call ()>);
 
 impl Scope<'_> {
-    /// Starts the time of one call, which has to end before the method goes on.
+    /// Starts the time of one call, or a part of it, which has to end before the method goes on.
     pub(crate) fn new() -> Self {
         Self(PhantomData)
     }
+}
+
+/// What a function returns that gets something with the lifetime of a call.
+///
+/// `class!` can only name the type of a field like this, because a library writes `Str` and not `Str<'call>`.
+/// In `fn(&()) -> Str`, Rust gives both the same lifetime.
+pub type Returned<'call, F> = <F as Returns<'call>>::Output;
+
+/// The trait behind [`Returned`].
+pub trait Returns<'call> {
+    /// The type that the function returns.
+    type Output;
+}
+
+impl<'call, F: Fn(&'call ()) -> T, T> Returns<'call> for F {
+    type Output = T;
 }
 
 /// A Rust type that a hook can use for a parameter of a C# method.
@@ -44,25 +60,44 @@ pub unsafe trait Type {
     /// The same type, limited to the call of the hook.
     #[doc(hidden)]
     type During<'call>: 'call;
-    /// The type of `Raw` in the signature of the call, which is [`ADDRESS`] for the address of the argument.
+    /// The type of `Raw` in the signature of the call, unless the method hands over a struct or a `ref`.
     #[doc(hidden)]
     const RAW: &'static [u8];
 
-    /// Returns whether it can stand for the type of a parameter.
+    /// Returns whether it can stand for the type of a parameter or field.
     #[doc(hidden)]
     fn matches(cs_type: CsType<'_>) -> bool;
 
-    /// Compares the structs that it consists of with those of the program.
+    /// Looks up the classes and structs that it consists of in the program.
     #[doc(hidden)]
     fn prepare(_layouts: &mut Layouts<'_>) {}
 
-    /// Makes the argument out of what the method has handed over, unless that is null.
+    /// Makes the argument out of what the method has handed over, unless that is null or of another class.
     ///
     /// # Safety
     ///
     /// `raw` must be from a method whose parameter `matches`, after `prepare` has found no problem.
     #[doc(hidden)]
     unsafe fn load<'call>(raw: Self::Raw, scope: Scope<'call>) -> Option<Self::During<'call>>;
+
+    /// Makes the same out of a field.
+    ///
+    /// # Safety
+    ///
+    /// `place` must be the address of a field whose type `matches`, after `prepare` has found no problem.
+    #[doc(hidden)]
+    unsafe fn read<'call>(place: NonNull<()>, scope: Scope<'call>) -> Option<Self::During<'call>> {
+        let place = place.cast::<Self::Raw>();
+        let raw = if place.is_aligned() {
+            // SAFETY: The caller guarantees the field, which other threads may change meanwhile.
+            unsafe { place.read_volatile() }
+        } else {
+            // SAFETY: The caller guarantees the field, which is part of a packed struct.
+            unsafe { place.read_unaligned() }
+        };
+        // SAFETY: A field that isn't a struct holds the same as an argument.
+        unsafe { Self::load(raw, scope) }
+    }
 }
 
 /// A Rust type that looks the same in memory as a C# type, so that arrays can consist of it.
@@ -88,7 +123,7 @@ pub unsafe trait Element: Type {
 /// Only the macros of this crate may implement it, because .NET code relies on every item.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't plain data",
-    note = "numbers and types from `value!` are",
+    note = "numbers and types from `value!` are, but a struct with objects in it needs `class!`",
     note = "a `bool` in memory is a `u8`, because C# doesn't promise that it is 0 or 1"
 )]
 pub unsafe trait Value: Element + Copy + 'static {}
@@ -172,6 +207,14 @@ unsafe impl<T: Type> Type for Option<T> {
     unsafe fn load<'call>(raw: T::Raw, scope: Scope<'call>) -> Option<Option<T::During<'call>>> {
         // SAFETY: The caller guarantees the same for `T`.
         Some(unsafe { T::load(raw, scope) })
+    }
+
+    unsafe fn read<'call>(
+        place: NonNull<()>,
+        scope: Scope<'call>,
+    ) -> Option<Option<T::During<'call>>> {
+        // SAFETY: The caller guarantees the same for `T`.
+        Some(unsafe { T::read(place, scope) })
     }
 }
 

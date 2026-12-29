@@ -28,9 +28,10 @@ pub mod private {
 
     pub use crate::com::class_object;
     pub use crate::hook::{Hook, Parameter, run};
-    pub use crate::layout::{Declaration, Field, Layouts};
+    pub use crate::layout::{Declaration, Field, Layouts, View};
     pub use crate::metadata::CsType;
-    pub use crate::types::{ADDRESS, Scope};
+    pub use crate::object::OBJECT;
+    pub use crate::types::{ADDRESS, Returned, Returns, Scope};
 }
 
 #[doc = include_str!("../../../README.md")]

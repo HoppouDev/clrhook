@@ -203,10 +203,71 @@ fn hands_over_objects_unless_they_are_null() {
             "Ann greets nobody",
             "hook: a player follows another",
             "Ann follows Bob",
-            "clrhook: skipped the hook of MyApp.Player:Follow, because `_other` is null",
+            "clrhook: skipped the hook of MyApp.Player:Follow, because `_other` is null or of another class",
             "Ann follows nobody",
         ],
     );
+}
+
+#[test]
+fn reads_fields_of_every_kind() {
+    check(
+        "fields",
+        &[
+            "hook: a new player",
+            "hook: a new player",
+            "hook: 3 true Position { layer: 1, x: 2.0, y: 3 } [10, 20] (None 0 false) Some('é') None Eve 1000",
+            "3 True (1 2 3) 10 20 ( 0 False) é  Eve 1000",
+            "hook: 3 true Position { layer: 1, x: 2.0, y: 3 } [10, 20] (Some(\"Eve\") 5 true) Some('A') Some(\"Eve\") Flo 99.5",
+            "3 True (1 2 3) 10 20 (Eve 5 True) A Eve Flo 99.5",
+            "hook: (Some(\"Eve\") 5 true) (None 6 false) 0x3fc00000 1.5",
+            "(Eve 5 True) ( 6 False) 1.5",
+            "hook: (Some(\"Eve\") 5 true)",
+            "applied (Eve 5 True)",
+            "hook: [Some(\"Eve\"), None, Some(\"Flo\")]",
+            "Eve  Flo",
+        ],
+    );
+}
+
+#[test]
+fn checks_the_class_of_every_object() {
+    let skipped = "clrhook: skipped the hook of MyApp.Methods:Meet, because `_rock` is null or of another class";
+    check(
+        "classes",
+        &[
+            "hook: a new player",
+            "hook: Some(\"Gus\") meets Some(\"Gus\") and Some(\"Gus\")",
+            skipped,
+            "Gus meets Gus and Gus",
+            "hook: None meets None and None",
+            "hook: a rock meets something",
+            "a rock meets a rock and text",
+            "hook: a new player",
+            "hook: Some(\"Hal\") meets None and None",
+            skipped,
+            "Hal meets a rock and ",
+            "hook: None meets Some(\"Gus\") and None",
+            "hook: a rock meets something",
+            "a rock meets Gus and System.Int32[]",
+            "hook: None meets None and None",
+            "hook: a rock meets something",
+            "a rock meets a rock and 5",
+        ],
+    );
+}
+
+#[test]
+fn names_the_line_that_reads_a_null_field() {
+    let hooks = library("hooks");
+    on_every_runtime(|_, mut app| {
+        app.attach(&hooks).unwrap();
+        let lines = app.run("null field");
+        let message = lines.concat();
+        assert!(message.contains("examples/hooks.rs"), "{message}");
+        assert!(message.contains("the field owner is null"), "{message}");
+        assert_eq!(lines.last().unwrap(), "the rock moves 2");
+    });
 }
 
 #[test]
@@ -365,12 +426,26 @@ fn lists_every_mistake_and_takes_the_corrected_library() {
                 "MyApp.Methods:Spans: the hook takes (usize, i32), but the method takes (System.Span<int>, System.Nullable<int>)",
                 "MyApp.Methods:Text: the hook takes (Option<WrongName>), but the method takes (string)",
                 "MyApp.Methods:Arrays: the hook takes (&[u32], &[u8], &[WrongFields], Object), but the method takes (int[], bool[], MyApp.Position[], string[])",
+                "MyApp.Player:Follow: the hook takes (WrongPlayer, Unrelated), but the method takes (MyApp.Player, MyApp.Player)",
+                "MyApp.Methods:Team: the hook takes (&[Option<Unrelated>]), but the method takes (MyApp.Player[])",
+                "MyApp.Methods:Meet: the hook takes (Interface, Generic, Option<Object>), but the method takes (MyApp.Entity, MyApp.IEntity, object)",
+                "MyApp.Player:Greet: the hook takes (NoStruct, Object), but the method takes (MyApp.Player, MyApp.Player)",
                 "MyApp.Positon: the program has loaded no assembly with the class MyApp.Positon",
                 "MyApp.Position: the field x is of the type double, not f32",
-                "MyApp.Position: there is no field z",
+                "MyApp.Position: there is no field z, or it is static",
                 "MyApp.Big: all fields have to be declared in this order: A, Inner, Flag",
-                "MyApp.Union: the struct has a layout that Rust can't repeat",
-                "MyApp.Player: it is no struct",
+                "MyApp.Union: it has a layout that Rust can't repeat, so declare it with `class!`",
+                "MyApp.Player: there is no field name, or it is static",
+                "MyApp.Player: there is no field Count, or it is static",
+                "MyApp.Player: the field Tag is of the type T, not Option<Str>",
+                "MyApp.Player: the field Health is of the type double, not f32",
+                "MyApp.Player: the field Friend is of the type MyApp.Entity, not Option<Unbound>",
+                "MyApp.Box`1: generic classes aren't possible, so use `Object`",
+                "MyApp.Hit: the field Source is of the type MyApp.Player, not Option<Hidden>",
+                "MyApp.Playr: the program has loaded no assembly with the class MyApp.Playr",
+                "MyApp.IEntity: it is an interface, which has no fields, so use `Object`",
+                "MyApp.Thing`1: generic classes aren't possible, so use `Object`",
+                "MyApp.Player: it is no struct, so declare it with `class!`",
             ]
         );
         assert_eq!(app.run("overloads")[1], "long 2");

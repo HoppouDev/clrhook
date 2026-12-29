@@ -1,21 +1,34 @@
-//! Compares structs that a library declares with those of the program.
+//! Looks up the classes and structs that a library declares.
 
-use std::ptr;
+use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use thiserror::Error;
 
-use crate::metadata::{self, ClassError, CsType, Program};
-use crate::types::Value;
+use crate::metadata::{self, ClassError, CsType, Layout, Program};
+use crate::object::Object;
+use crate::types::{Scope, Type, Value};
 
-/// A struct of the program, as a library declares it.
+/// A struct of plain data, as `value!` declares it.
 #[derive(Debug)]
 pub struct Declaration {
     /// The full name in C#.
     pub class: &'static str,
     /// The size in Rust.
     pub size: usize,
-    /// All fields.
-    pub fields: &'static [Field],
+    /// All fields, with their places in Rust.
+    pub fields: &'static [(Field, usize)],
+}
+
+/// A class or struct with the fields that a library reads, as `class!` declares it.
+#[derive(Debug)]
+pub struct View {
+    /// The full name in C#.
+    pub class: &'static str,
+    /// The ID that objects start with, or 0 for a struct, which has none.
+    pub id: AtomicUsize,
+    /// The fields, with room for their places.
+    pub fields: &'static [(Field, &'static AtomicUsize)],
 }
 
 /// A field, as a library declares it.
@@ -23,31 +36,16 @@ pub struct Declaration {
 pub struct Field {
     /// The name in C#, where a property counts as a field.
     name: &'static str,
-    offset: usize,
     /// The type as the library writes it.
     rust_type: &'static str,
     fits: fn(CsType<'_>) -> bool,
     prepare: fn(&mut Layouts<'_>),
 }
 
-impl Field {
-    /// Describes a field of type `T`, which the library writes as `rust_type`.
-    #[must_use]
-    pub const fn new<T: Value>(name: &'static str, offset: usize, rust_type: &'static str) -> Self {
-        Self {
-            name,
-            offset,
-            rust_type,
-            fits: T::fits,
-            prepare: T::prepare,
-        }
-    }
-}
-
 /// The reasons why a declaration is wrong.
 #[derive(Debug, Error)]
 enum LayoutError {
-    #[error("there is no field {0}")]
+    #[error("there is no field {0}, or it is static")]
     NoField(&'static str),
     #[error("the field {name} is of the type {cs_type}, not {rust_type}")]
     FieldType {
@@ -57,10 +55,14 @@ enum LayoutError {
     },
     #[error("all fields have to be declared in this order: {0}")]
     Fields(String),
-    #[error("the struct has a layout that Rust can't repeat")]
+    #[error("it has a layout that Rust can't repeat, so declare it with `class!`")]
     Places,
-    #[error("it is no struct")]
+    #[error("it is no struct, so declare it with `class!`")]
     NoStruct,
+    #[error("it is an interface, which has no fields, so use `Object`")]
+    Interface,
+    #[error("generic classes aren't possible, so use `Object`")]
+    Generic,
     #[error(transparent)]
     Class(#[from] ClassError),
     #[error(transparent)]
@@ -74,34 +76,131 @@ enum LayoutError {
 )]
 pub struct Layouts<'a> {
     program: &'a Program,
-    checked: Vec<*const Declaration>,
+    /// The addresses of those that have had their turn.
+    done: Vec<*const ()>,
     pub(crate) problems: Vec<String>,
+}
+
+impl Field {
+    /// Describes a field of a `value!` struct.
+    #[must_use]
+    pub const fn stored<T: Value>(name: &'static str, rust_type: &'static str) -> Self {
+        Self {
+            name,
+            rust_type,
+            fits: T::fits,
+            prepare: T::prepare,
+        }
+    }
+
+    /// Describes a field that a `class!` type reads.
+    #[must_use]
+    pub const fn read<T: Type>(name: &'static str, rust_type: &'static str) -> Self {
+        Self {
+            name,
+            rust_type,
+            fits: T::matches,
+            prepare: T::prepare,
+        }
+    }
+
+    /// Returns the place of the field in the program.
+    fn find(&self, layout: &Layout<'_>, program: &Program) -> Result<usize, LayoutError> {
+        let mut fields = layout.fields.iter();
+        let field = fields
+            .find(|field| field.name == self.name)
+            .ok_or(LayoutError::NoField(self.name))?;
+        if !(self.fits)(CsType::new(program, field.module, &field.signature)) {
+            return Err(LayoutError::FieldType {
+                name: self.name,
+                cs_type: field.module.describe(&field.signature),
+                rust_type: self.rust_type,
+            });
+        }
+        Ok(field.offset)
+    }
+}
+
+impl View {
+    /// Returns the object that a method has handed over, unless it is null or of another class.
+    ///
+    /// # Safety
+    ///
+    /// `address` must be null or lead to an object, or to the struct if the view is for one.
+    pub unsafe fn load<'call>(
+        &self,
+        address: Option<NonNull<()>>,
+        scope: Scope<'call>,
+    ) -> Option<Object<'call>> {
+        let object = Object::new(address?, scope);
+        let id = self.id.load(Ordering::Relaxed);
+        (id == 0 || object.is_a(id)).then_some(object)
+    }
+
+    /// Returns the object that a field leads to, unless it is null or of another class.
+    ///
+    /// # Safety
+    ///
+    /// `place` must be the address of a field with an object, or of the struct if the view is for one.
+    pub unsafe fn read<'call>(
+        &self,
+        place: NonNull<()>,
+        scope: Scope<'call>,
+    ) -> Option<Object<'call>> {
+        if self.id.load(Ordering::Relaxed) == 0 {
+            return Some(Object::new(place, scope));
+        }
+        // SAFETY: The caller guarantees a field with an object.
+        let object = unsafe { Object::read(place, scope) }?;
+        object
+            .is_a(self.id.load(Ordering::Relaxed))
+            .then_some(object)
+    }
 }
 
 impl<'a> Layouts<'a> {
     pub(crate) fn new(program: &'a Program) -> Self {
         Self {
             program,
-            checked: Vec::new(),
+            done: Vec::new(),
             problems: Vec::new(),
         }
     }
 
-    /// Checks a struct and all structs inside of it, unless that has already happened.
-    pub fn check(&mut self, declaration: &'static Declaration) {
-        if self.checked.contains(&ptr::from_ref(declaration)) {
-            return;
+    /// Compares a struct and all structs inside of it with those of the program.
+    pub fn compare(&mut self, declaration: &'static Declaration) {
+        if self.is_new(declaration) {
+            let result = compare(declaration, self.program);
+            self.finish(declaration.class, result, declaration.fields);
         }
-        self.checked.push(declaration);
-        let mut add = |error| {
-            let problem = format!("{}: {error}", declaration.class);
-            self.problems.push(problem);
-        };
-        match compare(declaration, self.program) {
-            Ok(errors) => errors.into_iter().for_each(add),
-            Err(error) => add(error),
+    }
+
+    /// Finds the fields of a view and of all views that it leads to.
+    pub fn locate(&mut self, view: &'static View) {
+        if self.is_new(view) {
+            let result = locate(view, self.program);
+            self.finish(view.class, result, view.fields);
         }
-        for field in declaration.fields {
+    }
+
+    /// Returns whether it is the first time for a declaration, which can lead to itself.
+    fn is_new<T>(&mut self, declaration: &'static T) -> bool {
+        let address = ptr::from_ref(declaration).cast();
+        let is_new = !self.done.contains(&address);
+        self.done.push(address);
+        is_new
+    }
+
+    fn finish<T>(
+        &mut self,
+        class: &str,
+        result: Result<Vec<LayoutError>, LayoutError>,
+        fields: &[(Field, T)],
+    ) {
+        let errors = result.unwrap_or_else(|error| vec![error]);
+        let problems = errors.iter().map(|error| format!("{class}: {error}"));
+        self.problems.extend(problems);
+        for (field, _) in fields {
             (field.prepare)(self);
         }
     }
@@ -113,42 +212,47 @@ fn compare(declaration: &Declaration, program: &Program) -> Result<Vec<LayoutErr
     if !class.is_struct().map_err(metadata::Error::from)? {
         return Err(LayoutError::NoStruct);
     }
-    let layout = class.layout(&program.runtime)?;
-    let mut errors = Vec::new();
-    for field in declaration.fields {
-        match layout.fields.iter().find(|one| one.name == field.name) {
-            None => errors.push(LayoutError::NoField(field.name)),
-            Some(actual) => {
-                let cs_type = CsType::new(program, class.module, &actual.signature);
-                if !(field.fits)(cs_type) {
-                    errors.push(LayoutError::FieldType {
-                        name: field.name,
-                        cs_type: class.module.describe(&actual.signature),
-                        rust_type: field.rust_type,
-                    });
-                }
-            }
+    let layout = program.layout(class)?;
+    let (mut offsets, mut errors) = (Vec::new(), Vec::new());
+    for (field, offset) in declaration.fields {
+        match field.find(&layout, program) {
+            Ok(actual) => offsets.push((actual, *offset)),
+            Err(error) => errors.push(error),
         }
     }
+    let declared = declaration.fields.iter().map(|(field, _)| field.name);
+    let names: Vec<_> = layout.fields.iter().map(|field| &*field.name).collect();
     if !errors.is_empty() {
         return Ok(errors);
     }
-    let names: Vec<_> = layout.fields.iter().map(|one| &*one.name).collect();
-    if !declaration
-        .fields
-        .iter()
-        .map(|one| one.name)
-        .eq(names.iter().copied())
-    {
+    if !declared.eq(names.iter().copied()) {
         errors.push(LayoutError::Fields(names.join(", ")));
-    } else if declaration.size != layout.size
-        || !declaration
-            .fields
-            .iter()
-            .map(|one| one.offset)
-            .eq(layout.fields.iter().map(|one| one.offset))
-    {
+    } else if declaration.size != layout.size || offsets.iter().any(|(cs, rust)| cs != rust) {
         errors.push(LayoutError::Places);
+    }
+    Ok(errors)
+}
+
+/// Stores where the program has the fields of a view, and returns what is wrong with them.
+fn locate(view: &View, program: &Program) -> Result<Vec<LayoutError>, LayoutError> {
+    let class = program.find(view.class)?;
+    if class.is_interface().map_err(metadata::Error::from)? {
+        return Err(LayoutError::Interface);
+    }
+    // The name in metadata ends with the number of arguments, as in ``List`1``.
+    if view.class.contains('`') {
+        return Err(LayoutError::Generic);
+    }
+    let is_struct = class.is_struct().map_err(metadata::Error::from)?;
+    let layout = program.layout(class)?;
+    let id = if is_struct { 0 } else { layout.id };
+    view.id.store(id, Ordering::Relaxed);
+    let mut errors = Vec::new();
+    for (field, place) in view.fields {
+        match field.find(&layout, program) {
+            Ok(offset) => place.store(offset, Ordering::Relaxed),
+            Err(error) => errors.push(error),
+        }
     }
     Ok(errors)
 }

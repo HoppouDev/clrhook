@@ -2,8 +2,9 @@
 
 use std::fmt;
 use std::marker::PhantomData;
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
 use std::slice;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use clr_profiler_sys::CorElementType;
 
@@ -17,21 +18,40 @@ pub(crate) const STRING_TEXT: usize = 12;
 /// Where an array has its length and its first element, counted in bytes from its start.
 const ARRAY_LEN: usize = 8;
 const ARRAY_ELEMENTS: usize = 16;
+/// Where a class has its base class, counted in bytes from its start.
+const BASE_CLASS: usize = 16;
 /// The type of an object in the signature of a call.
-const OBJECT: &[u8] = &[CorElementType::ELEMENT_TYPE_OBJECT.0 as u8];
+pub const OBJECT: &[u8] = &[CorElementType::ELEMENT_TYPE_OBJECT.0 as u8];
 
 /// A Rust type for objects, which can't be null.
 ///
 /// # Safety
 ///
 /// Only the macros of this crate may implement it, because it has to be nothing but an [`Object`].
-pub unsafe trait Reference: Type {}
+pub unsafe trait Reference: Type {
+    /// Returns whether all objects of a C# type are of this one, so that nothing has to check them.
+    #[doc(hidden)]
+    fn covers(cs_type: CsType<'_>) -> bool {
+        Self::matches(cs_type)
+    }
+}
 
 // SAFETY: C# has a pointer in memory that can be null, and so does Rust with `Option`.
 unsafe impl<T: Reference> Element for Option<T> {
     fn fits(cs_type: CsType<'_>) -> bool {
-        T::matches(cs_type)
+        T::covers(cs_type)
     }
+}
+
+/// Returns the ID of the class that a class inherits from, or 0 if there is none.
+///
+/// # Safety
+///
+/// The ID must be that of a class which the program has loaded.
+pub(crate) unsafe fn base_class(class: usize) -> usize {
+    let base = ptr::with_exposed_provenance::<usize>(class + BASE_CLASS);
+    // SAFETY: The ID is the address of the class, whose places `Program::layout` compares.
+    unsafe { base.read() }
 }
 
 /// An object of any class.
@@ -52,7 +72,7 @@ pub struct Object<'call> {
 
 impl<'call> Object<'call> {
     /// Takes an address that is that of an object as long as the scope lasts.
-    fn new(address: NonNull<()>, _scope: Scope<'call>) -> Self {
+    pub(crate) fn new(address: NonNull<()>, _scope: Scope<'call>) -> Self {
         Self {
             address,
             call: PhantomData,
@@ -63,6 +83,38 @@ impl<'call> Object<'call> {
     #[must_use]
     pub fn as_ptr(self) -> *const () {
         self.address.as_ptr()
+    }
+
+    /// Returns whether its class is the one with this ID or inherits from it.
+    pub(crate) fn is_a(self, class: usize) -> bool {
+        // SAFETY: Every object starts with the ID of its class.
+        let mut own = unsafe { self.address.cast::<usize>().read() };
+        while own != class && own != 0 {
+            // SAFETY: The classes of objects are loaded, and so are those that they inherit from.
+            own = unsafe { base_class(own) };
+        }
+        own == class
+    }
+
+    /// Reads a field that `View` has found at this place, where a struct counts as an object.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the field is null or an object of another class, unless `T` is an `Option`.
+    ///
+    /// # Safety
+    ///
+    /// The object must have a field there whose type `T` matches.
+    #[doc(hidden)]
+    #[track_caller]
+    pub unsafe fn field<T: Type>(self, offset: &AtomicUsize, name: &str) -> T::During<'call> {
+        // SAFETY: The caller guarantees the field.
+        let place = unsafe { self.address.byte_add(offset.load(Ordering::Relaxed)) };
+        // SAFETY: The caller guarantees the type, and the object lives as long as the scope.
+        let Some(field) = (unsafe { T::read(place, Scope::new()) }) else {
+            panic!("the field {name} is null or of another class");
+        };
+        field
     }
 
     /// Returns the elements of a string or an array.

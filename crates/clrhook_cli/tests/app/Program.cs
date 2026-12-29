@@ -50,6 +50,28 @@ static class Program
                 new Box<string>("text").Open(1);
                 new Box<int>(7).Open(2);
                 break;
+            case "fields":
+                Boss eve = new("Eve") { Health = 1e3, Rank = 'é' };
+                Player flo = new("Flo") { Friend = eve, Last = new() { Source = eve, Amount = 5, Fatal = true } };
+                eve.Show();
+                flo.Show();
+                Hit hit = new() { Amount = 6 };
+                Methods.Hits(flo.Last, ref hit, new() { Same = 1.5f });
+                flo.Last.Apply();
+                Methods.Team([eve, null, flo]);
+                break;
+            case "classes":
+                Boss gus = new("Gus");
+                Rock rock = new();
+                Methods.Meet(gus, gus, gus);
+                Methods.Meet(rock, rock, "text");
+                Methods.Meet(new Player("Hal") { Friend = rock }, rock, null);
+                Methods.Meet(rock, gus, new int[] { 1 });
+                Methods.Meet(rock, rock, 5);
+                break;
+            case "null field":
+                new Rock().Move(2);
+                break;
             case "strings":
                 Methods.Text("plain");
                 Methods.Text("Grüße, 世界 😀");

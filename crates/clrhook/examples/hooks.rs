@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use clrhook::{Object, Str, hooks, value};
+use clrhook::{Object, Str, class, hooks, value};
 
 value! {
     struct Vector3 = "System.Numerics.Vector3" {
@@ -30,6 +30,46 @@ value! {
         inner = "Inner": Position,
         flag = "Flag": u8,
     }
+}
+
+class! {
+    struct Player = "MyApp.Player" {
+        level = "Level": i32,
+        alive: bool,
+        place = "Place": Position,
+        scores = "Scores": &[i32],
+        last = "Last": Hit,
+        rank = "Rank": u16,
+        friend = "Friend": Option<Player>,
+        name = "Name": Str,
+        health = "Health": f64,
+    }
+}
+
+class! {
+    struct Rock = "MyApp.Rock" {
+        owner = "Owner": Player,
+    }
+}
+
+class! {
+    struct Hit = "MyApp.Hit" {
+        amount = "Amount": i32,
+        fatal = "Fatal": bool,
+        source = "Source": Option<Player>,
+    }
+}
+
+class! {
+    struct Union = "MyApp.Union" {
+        number = "Number": i32,
+        same = "Same": f32,
+    }
+}
+
+fn describe(hit: Hit) -> String {
+    let source = hit.source().map(|source| source.name());
+    format!("({source:?} {} {})", hit.amount(), hit.fatal())
 }
 
 /// Counts the calls that have read changing objects.
@@ -76,6 +116,44 @@ hooks! {
 
     "MyApp.Box`1:Open" => fn on_open(_box: Object, times: i32) {
         println!("hook: open {times}");
+    }
+
+    "MyApp.Player:Show" => fn on_show(player: Player) {
+        let (level, alive, place) = (player.level(), player.alive(), player.place());
+        let (scores, last) = (player.scores(), describe(player.last()));
+        let rank = char::from_u32(player.rank().into());
+        let friend = player.friend().map(|friend| friend.name());
+        let (name, health) = (player.name(), player.health());
+        println!("hook: {level} {alive} {place:?} {scores:?} {last} {rank:?} {friend:?} {name} {health}");
+    }
+
+    "MyApp.Methods:Hits" => fn on_hits(hit: Hit, other: Hit, union: Union) {
+        let (hit, other) = (describe(hit), describe(other));
+        println!("hook: {hit} {other} {:#x} {}", union.number(), union.same());
+    }
+
+    "MyApp.Hit:Apply" => fn on_apply(hit: Hit) {
+        println!("hook: {}", describe(hit));
+    }
+
+    "MyApp.Methods:Team" => fn on_team(players: &[Option<Player>]) {
+        let names: Vec<_> = players.iter().map(|one| one.map(|player| player.name())).collect();
+        println!("hook: {names:?}");
+    }
+
+    "MyApp.Methods:Meet" => fn on_meet(
+        entity: Option<Player>, other: Option<Player>, any: Option<Player>,
+    ) {
+        let [entity, other, any] = [entity, other, any].map(|one| one.map(|player| player.name()));
+        println!("hook: {entity:?} meets {other:?} and {any:?}");
+    }
+
+    "MyApp.Methods:Meet" => fn on_meet_rock(_rock: Rock, _other: Object, _any: Option<Object>) {
+        println!("hook: a rock meets something");
+    }
+
+    "MyApp.Rock:Move" => fn on_move_rock(rock: Rock, _distance: i32) {
+        println!("hook: {} moves a rock", rock.owner().name());
     }
 
     "MyApp.Methods:Text" => fn on_text(text: Option<Str>) {

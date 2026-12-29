@@ -33,6 +33,17 @@ struct Position(byte layer, double x, short y)
 // It is too big for registers.
 readonly record struct Big(long A, Position Inner, bool Flag);
 
+// It is no plain data, and the runtime puts the object first.
+struct Hit
+{
+    internal bool Fatal;
+    internal int Amount;
+    internal Player? Source { get; init; }
+
+    internal readonly void Apply() => Console.WriteLine($"applied {this}");
+    public override readonly string ToString() => $"({Source} {Amount} {Fatal})";
+}
+
 [StructLayout(LayoutKind.Explicit)]
 struct Union
 {
@@ -52,6 +63,10 @@ static class Methods
 
     internal static void References(ref int number, out double result, in Position position, ref string? text, ref Color color) =>
         result = number / 2.0;
+
+    internal static void Hits(Hit hit, ref Hit other, Union union) => Console.WriteLine($"{hit} {other} {union.Same}");
+    internal static void Meet(Entity entity, IEntity other, object? any) => Console.WriteLine($"{entity} meets {other} and {any}");
+    internal static void Team(Player?[] players) => Console.WriteLine(string.Join<Player?>(' ', players));
 
     internal static void Unions(Union union) => Console.WriteLine(union.Number);
     internal static void Spans(Span<int> span, int? number) => Console.WriteLine($"{span.Length} {number}");
@@ -136,15 +151,41 @@ static class Methods
     internal static void Generic<T>(T value) => Console.WriteLine(value);
 }
 
-abstract class Entity
+interface IEntity;
+
+abstract class Thing<T>
 {
+    internal T? Tag = default;
+    internal int Level = 3;
+}
+
+abstract class Entity : Thing<string>, IEntity
+{
+    protected bool alive = true;
+
     internal abstract void Move(int distance);
+}
+
+class Rock : Entity
+{
+    internal Player? Owner = null;
+
+    internal override void Move(int distance) => Console.WriteLine($"the rock moves {distance}");
+    public override string ToString() => "a rock";
 }
 
 class Player(string name) : Entity
 {
+    internal static int Count = 1;
+    internal Position Place = new(1, 2, 3);
+    internal int[] Scores = [10, 20];
+    internal Hit Last;
+    internal char Rank = 'A';
+    internal Entity? Friend;
     internal string Name { get; private set; } = name;
+    internal double Health { get; init; } = 99.5;
 
+    internal void Show() => Console.WriteLine($"{Level} {alive} {Place} {string.Join(' ', Scores)} {Last} {Rank} {Friend} {Name} {Health}");
     internal void Greet(Player? other) => Console.WriteLine($"{Name} greets {other?.Name ?? "nobody"}");
     internal void Follow(Player? other) => Console.WriteLine($"{Name} follows {other?.Name ?? "nobody"}");
 
@@ -155,12 +196,15 @@ class Player(string name) : Entity
     }
 
     internal override void Move(int distance) => Console.WriteLine($"{Name} moves {distance}");
+    public override string ToString() => Name;
 
     internal static class Stats
     {
         internal static void Reset(int level) => Console.WriteLine($"level {level}");
     }
 }
+
+class Boss(string name) : Player(name);
 
 class Box<T>(T value)
 {

@@ -15,7 +15,7 @@ Everything that runs inside the program belongs here, and nothing here knows how
 | `hook.rs` | What `hooks!` makes of a hook, and what surrounds its call |
 | `com.rs` | The COM objects by which the runtime enters the library |
 | `install.rs` | Checking the hooks and changing the methods |
-| `layout.rs` | Comparing declared structs with those of the program |
+| `layout.rs` | Looking up declared classes and structs with their fields |
 | `metadata.rs` | Finding classes, methods and fields by name |
 | `body.rs` | Adding calls to the code of a method |
 | `runtime.rs` | Calls into the runtime |
@@ -27,7 +27,7 @@ The runtime calls `DllGetClassObject`, which `hooks!` adds to the library, creat
 When this function fails, the runtime unloads the library and the program goes on unchanged, so it has to find everything that can go wrong.
 The client data names a file for the problems, and without one they go to the program's stderr.
 
-Checking a struct loads its class, which only .NET's own threads may do, and any other thread crashes the program with it.
+Looking up the fields of a class loads it, which only .NET's own threads may do, and any other thread crashes the program with it.
 The thread of an attach is none at first, so `runtime::enter` makes it one before anything else happens.
 
 The object has a function for each of the runtime's many events.
@@ -40,7 +40,7 @@ A panic must not leave a function that the runtime calls, because it would end t
 That function turns what the method hands over into the types that the hook asks for, and keeps panics away from the program.
 
 `Installation::new` finds the method of each hook by name, and picks the overload by asking each type of the hook whether it `matches` the C# type.
-Each type also gets to `prepare` itself, for which `value!` structs compare their fields with those in the program.
+Each type also gets to `prepare` itself, for which `value!` structs compare their fields with those in the program and `class!` types store the places of theirs.
 All mistakes are collected before the attach fails.
 Then the installation adds the call to a copy of the method's code: the arguments, the address of the function and a `calli` with its signature.
 The default managed calling convention of that `calli` equals the C calling convention for the types in use, and doesn't tell the garbage collector that it may run.
@@ -51,5 +51,7 @@ The lifetime `'call` keeps everything that a hook gets from outliving the call.
 `Installation::activate` asks the runtime to recompile the methods, together with those that have them inlined.
 The runtime then asks for the new code through `GetReJITParameters`, or explains through `ReJITError` why it can't use it.
 
-All of it uses documented interfaces, except for how strings and arrays look in memory.
-The runtime tells the places in a string, which are compared on attach, but those in an array are from the source of .NET 9, 10 and 11.
+The runtime's interfaces can't be used while a hook runs, so `class!` types check the class of an object by following the base classes in memory.
+
+All of it uses documented interfaces, except for how strings, arrays and classes look in memory.
+Attaching compares the places in a string and that of a base class with what the runtime says, but those in an array are from the source of .NET 9, 10 and 11.

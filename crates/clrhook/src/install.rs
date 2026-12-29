@@ -10,7 +10,7 @@ use clr_profiler_sys::{
 use thiserror::Error;
 
 use crate::body::{Call, Load, add_calls};
-use crate::hook::{Hook, Parameter};
+use crate::hook::Hook;
 use crate::layout::Layouts;
 use crate::metadata::{self, ClassError, CsType, Method, Program};
 use crate::object::{STRING_LEN, STRING_TEXT};
@@ -120,13 +120,7 @@ impl HookedMethod {
         let runtime = &program.runtime;
         let calls: Vec<_> = hooks
             .iter()
-            .map(|hook| {
-                Ok(Call {
-                    function: (hook.function)(),
-                    signature: method.module.signature_token(runtime, &signature(hook))?,
-                    arguments: loads(hook, method, program),
-                })
-            })
+            .map(|hook| call(hook, method, program))
             .collect::<Result<_, CallError>>()?;
         let target = hooks.first().map_or("", |hook| hook.target);
         let code = add_calls(method.code(runtime)?, &calls)
@@ -211,22 +205,32 @@ fn fits(hook: &Hook, method: &Method<'_>, program: &Program) -> bool {
             .all(|(rust, cs)| (rust.matches)(CsType::new(program, method.module, cs)))
 }
 
-/// Decides what the method hands over for each parameter of a hook that fits.
-fn loads(hook: &Hook, method: &Method<'_>, program: &Program) -> Vec<Load> {
-    let load = |(rust, cs): (&Parameter, _)| {
-        let cs_type = CsType::new(program, method.module, cs);
+/// Returns the call of a hook that fits, whose signature ECMA-335 encodes like that of a static method.
+fn call(hook: &Hook, method: &Method<'_>, program: &Program) -> Result<Call, CallError> {
+    let count = compress_data(hook.parameters.len() as u32)
+        .expect("a function should have fewer parameters than fit into 29 bits");
+    let mut signature = vec![0];
+    signature.extend(count);
+    signature.push(CorElementType::ELEMENT_TYPE_VOID.0 as u8);
+    let mut arguments = Vec::new();
+    for (parameter, cs_type) in hook.parameters.iter().zip(&method.parameters) {
+        let cs_type = CsType::new(program, method.module, cs_type);
         // The argument for a `ref` is an address already.
-        if rust.raw == ADDRESS && cs_type.referenced().is_none() {
+        let is_address = cs_type.is_struct() || cs_type.referenced().is_some();
+        signature.extend(if is_address { ADDRESS } else { parameter.raw });
+        arguments.push(if cs_type.is_struct() {
             Load::Address
         } else {
             Load::Value
-        }
-    };
-    hook.parameters
-        .iter()
-        .zip(&method.parameters)
-        .map(load)
-        .collect()
+        });
+    }
+    Ok(Call {
+        function: (hook.function)(),
+        signature: method
+            .module
+            .signature_token(&program.runtime, &signature)?,
+        arguments,
+    })
 }
 
 /// Checks that strings look as [`Str`](crate::Str) expects, because the runtime has no such promise.
@@ -240,15 +244,4 @@ fn check_strings(runtime: &ICorProfilerInfo10) -> Result<(), InstallError> {
         return Err(InstallError::Strings);
     }
     Ok(())
-}
-
-/// Returns the signature of the function behind a hook, as ECMA-335 encodes that of a static method.
-fn signature(hook: &Hook) -> Vec<u8> {
-    let count = compress_data(hook.parameters.len() as u32)
-        .expect("a function should have fewer parameters than fit into 29 bits");
-    let mut signature = vec![0];
-    signature.extend(count);
-    signature.push(CorElementType::ELEMENT_TYPE_VOID.0 as u8);
-    signature.extend(hook.parameters.iter().flat_map(|one| one.raw));
-    signature
 }

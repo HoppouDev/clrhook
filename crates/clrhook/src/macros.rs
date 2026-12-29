@@ -57,6 +57,131 @@ macro_rules! hooks {
     };
 }
 
+/// Declares a Rust type for the objects of a C# class, which reads the fields that it names.
+///
+/// Each field becomes a method that reads it anew every time.
+/// It has the same name as in C#, unless that follows it as text.
+/// Properties count as fields if the compiler makes a field for them, and so do the fields of base classes.
+///
+/// ```
+/// use clrhook::{Str, class, hooks};
+///
+/// class! {
+///     struct Player = "MyApp.Player" {
+///         health: i32,
+///         name = "Name": Option<Str>,
+///         target: Option<Player>,
+///     }
+/// }
+///
+/// hooks! {
+///     "MyApp.Player:TakeDamage" => fn on_damage(player: Player, amount: i32) {
+///         if let Some(name) = player.name() {
+///             println!("{name} has {} HP, hit for {amount}", player.health());
+///         }
+///     }
+/// }
+/// ```
+///
+/// It stands for objects of the class and of all that inherit from it.
+/// Where C# has a base class, an interface or `object`, `Option` is `None` for any other object.
+///
+/// A struct works as well, which is then the same with and without `ref`.
+///
+/// # Panics
+///
+/// The methods panic if a field without `Option` is null.
+#[macro_export]
+macro_rules! class {
+    (
+        $(#[$attribute:meta])*
+        $visibility:vis struct $name:ident = $class:literal {
+            $($(#[$field_attribute:meta])* $field:ident $(= $cs_name:literal)?: $type:ty),* $(,)?
+        }
+    ) => {
+        $(#[$attribute])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[repr(transparent)]
+        $visibility struct $name<'call>($crate::Object<'call>);
+
+        const _: () = {
+            use ::core::option::Option as __Option;
+            use ::core::ptr::NonNull as __NonNull;
+            use ::core::sync::atomic::AtomicUsize as __Place;
+
+            struct __Places {
+                $($field: __Place,)*
+            }
+
+            static __PLACES: __Places = __Places {
+                $($field: __Place::new(0),)*
+            };
+
+            static __VIEW: $crate::private::View = $crate::private::View {
+                class: $class,
+                id: __Place::new(0),
+                fields: &[$((
+                    $crate::private::Field::read::<$type>(
+                        [$($cs_name,)? ::core::stringify!($field)][0],
+                        ::core::stringify!($type),
+                    ),
+                    &__PLACES.$field,
+                )),*],
+            };
+
+            impl<'call> $name<'call> {
+                $(
+                    $(#[$field_attribute])*
+                    #[track_caller]
+                    pub fn $field(self) -> $crate::private::Returned<'call, fn(&()) -> $type> {
+                        let name = ::core::stringify!($field);
+                        // SAFETY: `prepare` has found the field, whose type matches.
+                        unsafe { self.0.field::<$type>(&__PLACES.$field, name) }
+                    }
+                )*
+            }
+
+            // SAFETY: `load` checks the class of every object.
+            unsafe impl $crate::Type for $name<'_> {
+                type Raw = __Option<__NonNull<()>>;
+                type During<'call> = $name<'call>;
+                const RAW: &'static [u8] = $crate::private::OBJECT;
+
+                fn matches(cs_type: $crate::private::CsType<'_>) -> bool {
+                    cs_type.leads_to($class)
+                }
+
+                fn prepare(layouts: &mut $crate::private::Layouts<'_>) {
+                    layouts.locate(&__VIEW);
+                }
+
+                unsafe fn load<'call>(
+                    raw: Self::Raw,
+                    scope: $crate::private::Scope<'call>,
+                ) -> __Option<$name<'call>> {
+                    // SAFETY: The caller guarantees an object, or a struct if this is one.
+                    unsafe { __VIEW.load(raw, scope) }.map($name)
+                }
+
+                unsafe fn read<'call>(
+                    place: __NonNull<()>,
+                    scope: $crate::private::Scope<'call>,
+                ) -> __Option<$name<'call>> {
+                    // SAFETY: The caller guarantees a field with an object, or a struct if this is one.
+                    unsafe { __VIEW.read(place, scope) }.map($name)
+                }
+            }
+
+            // SAFETY: It is nothing but an object.
+            unsafe impl $crate::Reference for $name<'_> {
+                fn covers(cs_type: $crate::private::CsType<'_>) -> bool {
+                    cs_type.is_always($class)
+                }
+            }
+        };
+    };
+}
+
 /// Declares a Rust struct for a C# struct of plain data.
 ///
 /// It needs all fields of the C# struct in their order in memory, and attaching fails with that order if it is wrong.
@@ -73,7 +198,7 @@ macro_rules! hooks {
 /// }
 /// ```
 ///
-/// Objects are no plain data, so a struct can't have any:
+/// Objects are no plain data, so a struct with one in it needs [`class!`] instead:
 ///
 /// ```compile_fail,E0277
 /// clrhook::value! {
@@ -105,18 +230,20 @@ macro_rules! value {
             const RAW: &'static [u8] = $crate::private::ADDRESS;
 
             fn matches(cs_type: $crate::private::CsType<'_>) -> bool {
-                cs_type.is_class($class)
+                cs_type.is_struct_named($class)
             }
 
             fn prepare(layouts: &mut $crate::private::Layouts<'_>) {
-                layouts.check(const {
+                layouts.compare(const {
                     &$crate::private::Declaration {
                         class: $class,
                         size: ::core::mem::size_of::<Self>(),
-                        fields: &[$($crate::private::Field::new::<$type>(
-                            [$($cs_name,)? ::core::stringify!($field)][0],
+                        fields: &[$((
+                            $crate::private::Field::stored::<$type>(
+                                [$($cs_name,)? ::core::stringify!($field)][0],
+                                ::core::stringify!($type),
+                            ),
                             ::core::mem::offset_of!(Self, $field),
-                            ::core::stringify!($type),
                         )),*],
                     }
                 });
@@ -129,12 +256,20 @@ macro_rules! value {
                 // SAFETY: The caller guarantees such a struct, which may be part of a packed one.
                 ::core::option::Option::Some(unsafe { raw?.cast::<Self>().read_unaligned() })
             }
+
+            unsafe fn read(
+                place: ::core::ptr::NonNull<()>,
+                scope: $crate::private::Scope<'_>,
+            ) -> ::core::option::Option<Self> {
+                // SAFETY: The caller guarantees such a struct as the field.
+                unsafe { Self::load(::core::option::Option::Some(place), scope) }
+            }
         }
 
         // SAFETY: `prepare` compares its size and all fields with those of the C# struct.
         unsafe impl $crate::Element for $name {
             fn fits(cs_type: $crate::private::CsType<'_>) -> bool {
-                cs_type.is_class($class)
+                cs_type.is_struct_named($class)
             }
         }
 

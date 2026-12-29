@@ -1,22 +1,25 @@
 //! Finds classes and methods by name in the assemblies of the program.
 
-use std::{ptr, slice};
+use std::{iter, ptr, slice};
 
 use clr_profiler_il::{ErrorKind, Signature, TypeSignature};
 use clr_profiler_sys::{
-    COR_FIELD_OFFSET, COR_PRF_MODULE_FLAGS, CorMethodAttr, CorOpenFlags, HCORENUM, HRESULT,
-    ICorProfilerInfo10, ICorProfilerModuleEnum, IMetaDataEmit, IMetaDataImport, IUnknown,
-    Interface, ModuleID, Token, ULONG, WCHAR, mdFieldDef, mdMethodDef, mdToken, mdTypeDef,
+    COR_FIELD_OFFSET, COR_PRF_MODULE_FLAGS, ClassID, CorMethodAttr, CorOpenFlags, CorTypeAttr,
+    HCORENUM, HRESULT, ICorProfilerInfo10, ICorProfilerModuleEnum, IMetaDataEmit, IMetaDataImport,
+    IUnknown, Interface, ModuleID, Token, ULONG, WCHAR, mdFieldDef, mdMethodDef, mdToken,
+    mdTypeDef,
 };
 use thiserror::Error;
 
+use crate::object::base_class;
 use crate::runtime::{CallError, check, own};
 
 /// The runtime allows no longer names, including the null at the end.
 const MAX_NAME: usize = 1024;
-/// The kinds of tokens that lead to a class, in this module and in another one.
+/// The kinds of tokens that lead to a class: one in this module, one in another and a generic one with its types.
 const TYPE_DEF: u8 = 0x02;
 const TYPE_REF: u8 = 0x01;
+const TYPE_SPEC: u8 = 0x1b;
 
 /// Metadata that can't be read.
 #[derive(Debug, Error)]
@@ -25,6 +28,8 @@ pub(crate) enum Error {
     Call(#[from] CallError),
     #[error("the metadata has a signature that makes no sense: {0}")]
     Signature(#[from] clr_profiler_il::Error),
+    #[error("clrhook doesn't know how this version of .NET keeps classes")]
+    Classes,
 }
 
 /// The reasons why a name doesn't lead to one class.
@@ -63,15 +68,17 @@ pub(crate) struct Method<'a> {
     pub(crate) parameters: Vec<TypeSignature>,
 }
 
-/// The form of a class or struct in memory.
-pub(crate) struct Layout {
+/// How the objects of a class look in memory, or a struct.
+pub(crate) struct Layout<'a> {
+    pub(crate) id: ClassID,
     pub(crate) size: usize,
-    /// All fields of its own that aren't static, by their offsets.
-    pub(crate) fields: Vec<Field>,
+    /// All fields that aren't static by their places, with those of base classes behind.
+    pub(crate) fields: Vec<Field<'a>>,
 }
 
 /// A field, where a property counts as one of the same name.
-pub(crate) struct Field {
+pub(crate) struct Field<'a> {
+    pub(crate) module: &'a Module,
     pub(crate) name: String,
     pub(crate) signature: TypeSignature,
     pub(crate) offset: usize,
@@ -131,6 +138,69 @@ impl Program {
             .filter(|module| assembly.is_none_or(|assembly| module.assembly == assembly))
             .filter_map(|module| module.find(class))
             .collect()
+    }
+
+    /// Finds the class behind a token, unless several assemblies have one with this name.
+    fn resolve<'a>(&'a self, module: &'a Module, token: Token) -> Option<Class<'a>> {
+        if token.is_nil() {
+            return None;
+        }
+        match token.table() {
+            TYPE_DEF => Some(Class {
+                module,
+                token: token.as_raw(),
+            }),
+            TYPE_SPEC => self.resolve(module, module.generic_class(token)?),
+            _ => self.find(&module.class_name(token).ok()?).ok(),
+        }
+    }
+
+    /// Returns whether a class is another one or inherits from it.
+    fn inherits<'a>(&'a self, class: Class<'a>, other: Class<'a>) -> bool {
+        iter::successors(Some(class), |class| {
+            self.resolve(class.module, class.props().ok()?.1)
+        })
+        .any(|class| class == other)
+    }
+
+    /// Returns how the objects of a class look in memory, for which the program loads it.
+    ///
+    /// Only threads after [`enter`](crate::runtime::enter) may load one, or else the program crashes.
+    pub(crate) fn layout(&self, class: Class<'_>) -> Result<Layout<'_>, Error> {
+        let first = class.load(&self.runtime)?;
+        let mut layout = Layout {
+            id: first,
+            size: offsets(&self.runtime, first)?.0,
+            fields: Vec::new(),
+        };
+        let mut id = first;
+        while id != 0 {
+            let (mut module, mut base) = (0, 0);
+            // SAFETY: The class is from the runtime, and the call may leave out what isn't asked for.
+            check("GetClassIDInfo2", unsafe {
+                self.runtime.GetClassIDInfo2(
+                    id,
+                    &mut module,
+                    ptr::null_mut(),
+                    &mut base,
+                    0,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            })?;
+            // SAFETY: The runtime has loaded the class.
+            if unsafe { base_class(id) } != base {
+                return Err(Error::Classes);
+            }
+            // A class that code has made while the program runs has no names to find.
+            if let Some(module) = self.modules.iter().find(|one| one.id == module) {
+                for field in offsets(&self.runtime, id)?.1 {
+                    layout.fields.push(module.field(&field)?);
+                }
+            }
+            id = base;
+        }
+        Ok(layout)
     }
 }
 
@@ -267,8 +337,38 @@ impl Module {
         names.join(", ")
     }
 
-    /// Returns the name and type of a field, where the hidden field behind a property has its name.
-    fn field(&self, token: mdFieldDef) -> Result<(String, TypeSignature), Error> {
+    /// Returns the class behind a token for a generic one with its types.
+    fn generic_class(&self, token: Token) -> Option<Token> {
+        let (mut signature, mut len) = (ptr::null(), 0);
+        // SAFETY: There is room for the signature and its length.
+        let result = unsafe {
+            self.import
+                .GetTypeSpecFromToken(token.as_raw(), &mut signature, &mut len)
+        };
+        check("GetTypeSpecFromToken", result).ok()?;
+        // SAFETY: The call has returned a signature with its length, which lives as long as the module.
+        let signature = unsafe { slice::from_raw_parts(signature, len as usize) };
+        match parse_type(signature).ok()? {
+            TypeSignature::GenericInstance { token, .. } => Some(token),
+            _ => None,
+        }
+    }
+
+    /// Describes a field, where the hidden one behind a property has its name.
+    fn field(&self, field: &COR_FIELD_OFFSET) -> Result<Field<'_>, Error> {
+        let (name, signature) = self.field_props(field.ridOfField)?;
+        let property = name
+            .strip_prefix('<')
+            .and_then(|name| name.strip_suffix(">k__BackingField"));
+        Ok(Field {
+            module: self,
+            name: property.unwrap_or(&name).to_owned(),
+            signature,
+            offset: field.ulOffset as usize,
+        })
+    }
+
+    fn field_props(&self, token: mdFieldDef) -> Result<(String, TypeSignature), Error> {
         let (mut signature, mut len) = (ptr::null(), 0);
         let name = read_name("GetFieldProps", |name, name_len| {
             // SAFETY: The buffer has this length, and the call may leave out what isn't asked for.
@@ -290,13 +390,10 @@ impl Module {
         })?;
         // SAFETY: The call has returned a signature with its length, which lives as long as the module.
         let signature = unsafe { slice::from_raw_parts(signature, len as usize) };
-        let Signature::Field(signature) = Signature::parse(signature)? else {
-            return Err(clr_profiler_il::Error::from(ErrorKind::InvalidSignature).into());
-        };
-        let property = name
-            .strip_prefix('<')
-            .and_then(|name| name.strip_suffix(">k__BackingField"));
-        Ok((property.unwrap_or(&name).to_owned(), signature))
+        match Signature::parse(signature)? {
+            Signature::Field(signature) => Ok((name, signature)),
+            _ => Err(clr_profiler_il::Error::from(ErrorKind::InvalidSignature).into()),
+        }
     }
 
     /// Returns a token for the signature of a call, which the module gets if it has none like it.
@@ -379,6 +476,7 @@ impl<'a> Class<'a> {
         })
     }
 
+    /// Returns whether it is a struct or an enum.
     pub(crate) fn is_struct(self) -> Result<bool, CallError> {
         let base = self.base()?;
         Ok(matches!(
@@ -387,21 +485,31 @@ impl<'a> Class<'a> {
         ))
     }
 
-    /// Returns the full name of the base class, unless there is none or it is generic.
-    fn base(self) -> Result<Option<String>, CallError> {
-        let mut base = 0;
-        // SAFETY: There is room for the base class, and the call may leave out the rest.
+    pub(crate) fn is_interface(self) -> Result<bool, CallError> {
+        let (attributes, _) = self.props()?;
+        Ok(attributes & CorTypeAttr::tdInterface.bits() != 0)
+    }
+
+    /// Returns the attributes and the base class, which is nil if there is none.
+    fn props(self) -> Result<(u32, Token), CallError> {
+        let (mut attributes, mut base) = (0, 0);
+        // SAFETY: There is room for what is asked for, and the call may leave out the rest.
         check("GetTypeDefProps", unsafe {
             self.module.import.GetTypeDefProps(
                 self.token,
                 ptr::null_mut(),
                 0,
                 ptr::null_mut(),
-                ptr::null_mut(),
+                &mut attributes,
                 &mut base,
             )
         })?;
-        let base = Token::from_raw(base);
+        Ok((attributes, Token::from_raw(base)))
+    }
+
+    /// Returns the full name of the base class, unless there is none or it is generic.
+    fn base(self) -> Result<Option<String>, CallError> {
+        let (_, base) = self.props()?;
         if base.is_nil() || !matches!(base.table(), TYPE_DEF | TYPE_REF) {
             return Ok(None);
         }
@@ -418,17 +526,14 @@ impl<'a> Class<'a> {
             // SAFETY: The name ends with a null, and there is room for one field and the count.
             unsafe { import.EnumFieldsWithName(list, self.token, name.as_ptr(), token, 1, count) }
         });
-        let (_, signature) = self.module.field(*tokens.ok()?.first()?).ok()?;
-        match signature {
-            TypeSignature::Primitive(element) => Some(keyword(element)),
+        match self.module.field_props(*tokens.ok()?.first()?).ok()? {
+            (_, TypeSignature::Primitive(element)) => Some(keyword(element)),
             _ => None,
         }
     }
 
-    /// Returns how the class or struct looks in memory, for which the program loads it.
-    ///
-    /// Only threads after [`enter`](crate::runtime::enter) may load one, or else the program crashes.
-    pub(crate) fn layout(self, runtime: &ICorProfilerInfo10) -> Result<Layout, Error> {
+    /// Makes the program load the class, and returns the ID that it has from then on.
+    fn load(self, runtime: &ICorProfilerInfo10) -> Result<ClassID, CallError> {
         let mut id = 0;
         // SAFETY: The class is from the runtime, and there is room for its ID.
         check("GetClassFromTokenAndTypeArgs", unsafe {
@@ -440,31 +545,7 @@ impl<'a> Class<'a> {
                 &mut id,
             )
         })?;
-        let (mut count, mut size) = (0, 0);
-        // SAFETY: Without a buffer, the call returns no more than the count and the size.
-        check("GetClassLayout", unsafe {
-            runtime.GetClassLayout(id, ptr::null_mut(), 0, &mut count, &mut size)
-        })?;
-        let mut offsets = Vec::with_capacity(count as usize);
-        // SAFETY: The buffer has room for this many fields.
-        check("GetClassLayout", unsafe {
-            runtime.GetClassLayout(id, offsets.as_mut_ptr(), count, &mut count, ptr::null_mut())
-        })?;
-        // SAFETY: The call has written this many fields.
-        unsafe { offsets.set_len(count as usize) };
-        offsets.sort_by_key(|field: &COR_FIELD_OFFSET| field.ulOffset);
-        let fields = offsets.iter().map(|field| {
-            let (name, signature) = self.module.field(field.ridOfField)?;
-            Ok(Field {
-                name,
-                signature,
-                offset: field.ulOffset as usize,
-            })
-        });
-        Ok(Layout {
-            size: size as usize,
-            fields: fields.collect::<Result<_, Error>>()?,
-        })
+        Ok(id)
     }
 
     /// Collects the tokens that `next` puts into its second argument, until it counts none.
@@ -534,22 +615,63 @@ impl<'a> CsType<'a> {
         }
     }
 
-    /// Returns whether it is the class or struct with this full name.
-    #[must_use]
-    pub fn is_class(self, name: &str) -> bool {
+    fn class(self) -> Option<Class<'a>> {
         match self.signature {
-            TypeSignature::Class { token, .. } => self
-                .resolve(*token)
-                .is_some_and(|class| self.program.find_all(name).contains(&class)),
-            _ => false,
+            TypeSignature::Class { token, .. } | TypeSignature::GenericInstance { token, .. } => {
+                self.program.resolve(self.module, *token)
+            }
+            _ => None,
         }
+    }
+
+    /// Returns whether it is the struct with this full name.
+    #[must_use]
+    pub fn is_struct_named(self, name: &str) -> bool {
+        self.is_struct()
+            && self
+                .class()
+                .is_some_and(|class| self.program.find_all(name).contains(&class))
+    }
+
+    /// Returns whether every object of this type is one of the class with this full name.
+    #[must_use]
+    pub fn is_always(self, name: &str) -> bool {
+        self.is_object()
+            && self.class().is_some_and(|own| {
+                let classes = self.program.find_all(name);
+                classes.iter().any(|one| self.program.inherits(own, *one))
+            })
+    }
+
+    /// Returns whether an object of this type can be one of the class with this full name.
+    fn can_be(self, name: &str) -> bool {
+        let own = self.class();
+        let is_open = own.map_or(self.keyword() == Some("object"), |own| {
+            own.is_interface().unwrap_or(false)
+        });
+        let related = |one: Class<'a>| {
+            own.is_some_and(|own| {
+                self.program.inherits(own, one) || self.program.inherits(one, own)
+            })
+        };
+        let classes = self.program.find_all(name);
+        self.is_object()
+            && classes
+                .into_iter()
+                .any(|one| !one.is_struct().unwrap_or(true) && (is_open || related(one)))
+    }
+
+    /// Returns whether it can lead to an object of the class, or to the struct, with this full name.
+    #[must_use]
+    pub fn leads_to(self, name: &str) -> bool {
+        self.can_be(name) || self.referenced().unwrap_or(self).is_struct_named(name)
     }
 
     /// Returns the C# keyword for a built-in type, for the numbers of an enum or for a pointer.
     pub(crate) fn keyword(self) -> Option<&'static str> {
         match self.signature {
             TypeSignature::Primitive(element) => Some(keyword(*element)),
-            TypeSignature::Class { token, .. } => self.resolve(*token)?.enum_keyword(),
+            TypeSignature::Class { .. } => self.class()?.enum_keyword(),
             TypeSignature::Pointer(_) | TypeSignature::FunctionPointer(_) => Some("nuint"),
             _ => None,
         }
@@ -566,16 +688,50 @@ impl<'a> CsType<'a> {
         }
     }
 
-    /// Finds the class behind a token, unless several assemblies have one with this name.
-    fn resolve(self, token: Token) -> Option<Class<'a>> {
-        if token.table() == TYPE_DEF {
-            return Some(Class {
-                module: self.module,
-                token: token.as_raw(),
-            });
-        }
-        let name = self.module.class_name(token).ok()?;
-        self.program.find(&name).ok()
+    /// Returns whether it is a struct, which enums aren't.
+    pub(crate) fn is_struct(self) -> bool {
+        matches!(
+            self.signature,
+            TypeSignature::Class {
+                value_type: true,
+                ..
+            }
+        ) && self.keyword().is_none()
+    }
+}
+
+/// Returns the size of an object or struct, and the fields that its own class adds by their places.
+fn offsets(
+    runtime: &ICorProfilerInfo10,
+    class: ClassID,
+) -> Result<(usize, Vec<COR_FIELD_OFFSET>), CallError> {
+    let (mut count, mut size) = (0, 0);
+    // SAFETY: Without a buffer, the call returns no more than the count and the size.
+    check("GetClassLayout", unsafe {
+        runtime.GetClassLayout(class, ptr::null_mut(), 0, &mut count, &mut size)
+    })?;
+    let mut fields = Vec::with_capacity(count as usize);
+    // SAFETY: The buffer has room for this many fields.
+    check("GetClassLayout", unsafe {
+        runtime.GetClassLayout(
+            class,
+            fields.as_mut_ptr(),
+            count,
+            &mut count,
+            ptr::null_mut(),
+        )
+    })?;
+    // SAFETY: The call has written this many fields.
+    unsafe { fields.set_len(count as usize) };
+    fields.sort_by_key(|field: &COR_FIELD_OFFSET| field.ulOffset);
+    Ok((size as usize, fields))
+}
+
+/// Parses the signature of a type, which only fields have on its own.
+fn parse_type(signature: &[u8]) -> Result<TypeSignature, clr_profiler_il::Error> {
+    match Signature::parse(&[&[0x06], signature].concat())? {
+        Signature::Field(signature) => Ok(signature),
+        _ => Err(ErrorKind::InvalidSignature.into()),
     }
 }
 

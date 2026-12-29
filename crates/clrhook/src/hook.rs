@@ -40,14 +40,16 @@ impl Parameter {
     }
 }
 
-/// Runs a hook, which returns the name of a parameter if that is null against its will.
+/// Runs a hook, which returns the name of a parameter if that is null or of another class against its will.
 ///
 /// No type can outlive the call, because the hook has to work with every scope.
 pub fn run(target: &str, hook: impl for<'call> FnOnce(Scope<'call>) -> Result<(), &'static str>) {
     // A panic that reaches .NET code ends the program, and its message is already out.
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if let Err(parameter) = hook(Scope::new()) {
-            eprintln!("clrhook: skipped the hook of {target}, because `{parameter}` is null");
+            eprintln!(
+                "clrhook: skipped the hook of {target}, because `{parameter}` is null or of another class"
+            );
         }
     }));
 }

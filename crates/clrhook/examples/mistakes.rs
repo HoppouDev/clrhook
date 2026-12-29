@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 
-use clrhook::{Object, hooks, value};
+use clrhook::{Object, Str, class, hooks, value};
 
 value! {
     struct Vector3 = "System.Numerics.Vector3" {
@@ -45,6 +45,43 @@ value! {
     struct NoStruct = "MyApp.Player" {}
 }
 
+class! {
+    struct WrongPlayer = "MyApp.Player" {
+        name: Str,
+        count = "Count": i32,
+        tag = "Tag": Option<Str>,
+        health = "Health": f32,
+        friend = "Friend": Option<Unbound>,
+        last = "Last": WrongHit,
+    }
+}
+
+class! {
+    struct WrongHit = "MyApp.Hit" {
+        source = "Source": Option<Hidden>,
+    }
+}
+
+class! {
+    struct Hidden = "MyApp.Playr" {}
+}
+
+class! {
+    struct Unrelated = "MyApp.Rock" {}
+}
+
+class! {
+    struct Unbound = "MyApp.Box`1" {}
+}
+
+class! {
+    struct Interface = "MyApp.IEntity" {}
+}
+
+class! {
+    struct Generic = "MyApp.Thing`1" {}
+}
+
 hooks! {
     "MyApp.Methods.Pick" => fn no_colon(_number: i32) {}
     "MyApp.Nobody:Pick" => fn no_class(_number: i32) {}
@@ -65,6 +102,11 @@ hooks! {
     ) {}
     "MyApp.Position:Move" => fn wrong_fields_again(_position: &Cell<WrongFields>, _distance: i16) {}
     "MyApp.Methods:Unions" => fn wrong_places(_union: WrongPlaces) {}
+    "MyApp.Player:Follow" => fn wrong_player(_player: WrongPlayer, _other: Unrelated) {}
+    "MyApp.Methods:Team" => fn wrong_players(_players: &[Option<Unrelated>]) {}
+    "MyApp.Methods:Meet" => fn no_classes(
+        _entity: Interface, _other: Generic, _any: Option<Object>,
+    ) {}
     "MyApp.Player:Greet" => fn no_struct(_player: NoStruct, _other: Object) {}
     "MyApp.Methods:Loop" => fn no_mistake(_count: i32) {}
 }

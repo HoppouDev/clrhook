@@ -51,27 +51,43 @@ The function takes all of the method's parameters, after the object itself if th
 | enum | the type of its numbers, which is `i32` unless the enum names another |
 | pointer | `usize` |
 | `string` | `Str` |
-| struct | a type declared with `value!` |
+| struct | a type declared with `value!`, or with `class!` if it contains objects |
 | array | `&[T]`, such as `&[i32]` |
-| class, interface or other object | `Object` |
+| class or interface | a type declared with `class!`, or `Object` for any object |
 | any object that can be null | `Option`, such as `Option<Str>` |
 | `ref`, `out` or `in` | `&T` to read it, or `&Cell<T>` to change a number or struct |
 
 In an array or behind a reference, a `bool` is a `u8`, and objects are always an `Option`, as in `&[Option<Str>]`.
 
-`value!` declares a struct with its name in C# and all of its fields:
+`class!` declares a class with the fields that you want to read, and `value!` a struct with all of its fields:
 
 ```rust
-clrhook::value! {
+use clrhook::{Str, class, value};
+
+class! {
+    struct Player = "MyApp.Player" {
+        health: i32,
+        position: Position,
+        name = "Name": Option<Str>, // a property, or a field with another name in C#
+        target: Option<Player>,
+    }
+}
+
+value! {
     struct Position = "MyApp.Position" {
         x: f32,
         y: f32,
-        layer = "Layer": u8, // a field or property with another name in C#
     }
 }
 ```
 
-When a hook panics, or gets a null without `Option`, a message goes to the program's stderr and the method runs as usual.
+A hook with a `player: Player` then reads its fields with `player.health()` and `player.position().x`.
+Properties work if the compiler makes a field for them, as for `Name { get; set; }`, and so do the fields of base classes.
+
+Where C# has a base class, an interface or `object`, the hook can still take a `Player`, because the class of every object is checked.
+An `Option<Player>` is `None` for any other object.
+
+When a hook panics, or gets a null or an object of another class without `Option`, a message goes to the program's stderr and the method runs as usual.
 
 Hooks run on the program's own threads, and the garbage collector waits for them.
 Give slow work to a Rust thread through a channel.
@@ -98,7 +114,7 @@ You can then attach the corrected library.
 - The program must have loaded the assembly of a hooked class, which .NET does when it first uses something from it.
 - A method that is already running calls its hook from the next time on.
 - Parameters of a bare generic type such as `T` or of a generic struct such as `Span<T>` aren't possible, but other methods of generic classes are.
-- Structs with an explicit layout or with objects in them aren't possible either.
+- Fields can only be read, and only if they aren't static and their class isn't generic.
 - The runtime replaces some of its own methods with special machine code, such as `String.Length`, so their hooks never run.
 - `dotnet watch` keeps assemblies open for changes, and the runtime allows no hooks in them.
 

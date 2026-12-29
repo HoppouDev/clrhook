@@ -1,3 +1,4 @@
+# Runs the checks that STYLE.md lists under Enforcement.
 name: ci
 
 on:
@@ -25,6 +26,8 @@ jobs:
       - run: cargo doc --workspace --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
+      - run: sh scripts/check-punctuation.sh
+      - run: sh scripts/check-comments.sh
       - name: Dependencies
         run: |
           cargo install cargo-deny --locked --version 0.22.3

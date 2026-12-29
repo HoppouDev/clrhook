@@ -40,4 +40,6 @@ hooks = [
 repo = "local"
 hooks = [
   { id = "cargo-fmt", name = "cargo fmt", entry = "cargo fmt --all", language = "system", types = ["rust"], pass_filenames = false },
+  { id = "punctuation", name = "punctuation", entry = "sh scripts/check-punctuation.sh", language = "system", files = "\\.(rs|md)$", pass_filenames = false },
+  { id = "comments", name = "comments", entry = "sh scripts/check-comments.sh", language = "system", files = "\\.rs$", pass_filenames = false },
 ]

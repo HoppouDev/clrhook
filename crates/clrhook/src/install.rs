@@ -9,16 +9,21 @@ use clr_profiler_sys::{
 };
 use thiserror::Error;
 
-use crate::body::{Call, add_calls};
-use crate::hook::Hook;
-use crate::metadata::{self, CsType, Method, Program};
-use crate::runtime::{CallError, check, query};
+use crate::body::{Call, Load, add_calls};
+use crate::hook::{Hook, Parameter};
+use crate::layout::Layouts;
+use crate::metadata::{self, ClassError, CsType, Method, Program};
+use crate::object::{STRING_LEN, STRING_TEXT};
+use crate::runtime::{CallError, check, enter, query};
+use crate::types::ADDRESS;
 
 /// The reasons why a library can't be used.
 #[derive(Debug, Error)]
 pub(crate) enum InstallError {
     #[error(transparent)]
     Runtime(#[from] CallError),
+    #[error("clrhook doesn't know how this version of .NET keeps strings")]
+    Strings,
     #[error("{}", .0.join("\n"))]
     Hooks(Vec<String>),
     #[error("{target}: the method can't be changed: {source}")]
@@ -33,10 +38,6 @@ pub(crate) enum InstallError {
 enum HookError {
     #[error("there is no colon between the class and the method")]
     Colon,
-    #[error("the program has loaded no assembly with the class {0}")]
-    NoClass(String),
-    #[error("several assemblies have the class, so put one of them and `!` in front of it: {0}")]
-    SeveralClasses(String),
     #[error("the class has no method {0} of its own")]
     NoMethod(String),
     #[error("the hook takes ({hook}), but the method takes ({method})")]
@@ -45,6 +46,8 @@ enum HookError {
     SeveralMethods(String),
     #[error("the method has no .NET code to change, like all abstract and native methods")]
     NoCode,
+    #[error(transparent)]
+    Class(#[from] ClassError),
     #[error(transparent)]
     Metadata(#[from] metadata::Error),
 }
@@ -70,31 +73,23 @@ impl Installation {
     /// Checks all hooks and prepares the code of their methods, which the program doesn't use yet.
     pub(crate) fn new(runtime: &IUnknown, hooks: &'static [Hook]) -> Result<Self, InstallError> {
         let program = Program::open(query("QueryInterface", runtime)?)?;
-        let mut targets = BTreeMap::new();
-        let mut problems = Vec::new();
-        for hook in hooks {
-            match find_method(hook, &program) {
-                Ok(method) => targets
-                    .entry((method.module.id, method.token))
-                    .or_insert_with(|| (method, Vec::new()))
-                    .1
-                    .push(hook),
-                Err(error) => problems.push(format!("{}: {error}", hook.target)),
-            }
-        }
-        if !problems.is_empty() {
-            return Err(InstallError::Hooks(problems));
-        }
+        // SAFETY: The interface is alive, and the runtime allows this event after an attach.
+        check("SetEventMask", unsafe {
+            program
+                .runtime
+                .SetEventMask(COR_PRF_MONITOR::COR_PRF_ENABLE_REJIT.bits())
+        })?;
+        enter(&program.runtime)?;
+        check_strings(&program.runtime)?;
+        let targets = find_methods(hooks, &program)?;
         let methods = targets
             .into_iter()
             .map(|(id, (method, hooks))| Ok((id, HookedMethod::new(&program, &method, &hooks)?)))
             .collect::<Result<_, InstallError>>()?;
-        let runtime = program.runtime;
-        // SAFETY: The interface is alive, and the runtime allows this event after an attach.
-        check("SetEventMask", unsafe {
-            runtime.SetEventMask(COR_PRF_MONITOR::COR_PRF_ENABLE_REJIT.bits())
-        })?;
-        Ok(Self { runtime, methods })
+        Ok(Self {
+            runtime: program.runtime,
+            methods,
+        })
     }
 
     /// Makes the program use the new code from the next call of each method on.
@@ -129,7 +124,7 @@ impl HookedMethod {
                 Ok(Call {
                     function: (hook.function)(),
                     signature: method.module.signature_token(runtime, &signature(hook))?,
-                    arguments: hook.parameters.len() as u16,
+                    arguments: loads(hook, method, program),
                 })
             })
             .collect::<Result<_, CallError>>()?;
@@ -140,17 +135,42 @@ impl HookedMethod {
     }
 }
 
+/// The methods to change, each with its hooks.
+type Targets<'a> = BTreeMap<(ModuleID, mdMethodDef), (Method<'a>, Vec<&'static Hook>)>;
+
+/// Finds the methods of all hooks, and everything that is wrong with the hooks and their types.
+fn find_methods<'a>(
+    hooks: &'static [Hook],
+    program: &'a Program,
+) -> Result<Targets<'a>, InstallError> {
+    let mut targets = Targets::new();
+    let mut problems = Vec::new();
+    let mut layouts = Layouts::new(program);
+    for hook in hooks {
+        for parameter in hook.parameters {
+            (parameter.prepare)(&mut layouts);
+        }
+        match find_method(hook, program) {
+            Ok(method) => {
+                let id = (method.module.id, method.token);
+                let (_, hooks) = targets.entry(id).or_insert_with(|| (method, Vec::new()));
+                hooks.push(hook);
+            }
+            Err(error) => problems.push(format!("{}: {error}", hook.target)),
+        }
+    }
+    problems.append(&mut layouts.problems);
+    if problems.is_empty() {
+        Ok(targets)
+    } else {
+        Err(InstallError::Hooks(problems))
+    }
+}
+
 /// Finds the one overload that a hook fits.
 fn find_method<'a>(hook: &Hook, program: &'a Program) -> Result<Method<'a>, HookError> {
     let (class_name, name) = hook.target.rsplit_once(':').ok_or(HookError::Colon)?;
-    let class = match program.find(class_name)[..] {
-        [] => return Err(HookError::NoClass(class_name.to_owned())),
-        [class] => class,
-        ref classes => {
-            let names: Vec<_> = classes.iter().map(|one| &*one.module.assembly).collect();
-            return Err(HookError::SeveralClasses(names.join(", ")));
-        }
-    };
+    let class = program.find(class_name)?;
     let mut methods = class.methods(name)?;
     if methods.is_empty() {
         return Err(HookError::NoMethod(name.to_owned()));
@@ -189,6 +209,37 @@ fn fits(hook: &Hook, method: &Method<'_>, program: &Program) -> bool {
             .iter()
             .zip(&method.parameters)
             .all(|(rust, cs)| (rust.matches)(CsType::new(program, method.module, cs)))
+}
+
+/// Decides what the method hands over for each parameter of a hook that fits.
+fn loads(hook: &Hook, method: &Method<'_>, program: &Program) -> Vec<Load> {
+    let load = |(rust, cs): (&Parameter, _)| {
+        let cs_type = CsType::new(program, method.module, cs);
+        // The argument for a `ref` is an address already.
+        if rust.raw == ADDRESS && cs_type.referenced().is_none() {
+            Load::Address
+        } else {
+            Load::Value
+        }
+    };
+    hook.parameters
+        .iter()
+        .zip(&method.parameters)
+        .map(load)
+        .collect()
+}
+
+/// Checks that strings look as [`Str`](crate::Str) expects, because the runtime has no such promise.
+fn check_strings(runtime: &ICorProfilerInfo10) -> Result<(), InstallError> {
+    let (mut len, mut text) = (0, 0);
+    // SAFETY: There is room for both offsets.
+    check("GetStringLayout2", unsafe {
+        runtime.GetStringLayout2(&mut len, &mut text)
+    })?;
+    if (len as usize, text as usize) != (STRING_LEN, STRING_TEXT) {
+        return Err(InstallError::Strings);
+    }
+    Ok(())
 }
 
 /// Returns the signature of the function behind a hook, as ECMA-335 encodes that of a static method.

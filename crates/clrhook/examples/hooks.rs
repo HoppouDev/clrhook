@@ -1,6 +1,39 @@
 //! Hooks for the app that the end-to-end tests attach to.
 
-use clrhook::{Object, hooks};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use clrhook::{Object, Str, hooks, value};
+
+value! {
+    struct Vector3 = "System.Numerics.Vector3" {
+        x = "X": f32,
+        y = "Y": f32,
+        z = "Z": f32,
+    }
+}
+
+value! {
+    #[derive(PartialEq)]
+    struct Position = "MyApp.Position" {
+        layer: u8,
+        x: f64,
+        y: i16,
+    }
+}
+
+value! {
+    struct Big = "MyApp.Big" {
+        a = "A": i64,
+        inner = "Inner": Position,
+        flag = "Flag": u8,
+    }
+}
+
+/// Counts the calls that have read changing objects.
+static CHECKS: AtomicU32 = AtomicU32::new(0);
 
 hooks! {
     #[expect(clippy::too_many_arguments, reason = "the method has as many")]
@@ -43,6 +76,49 @@ hooks! {
 
     "MyApp.Box`1:Open" => fn on_open(_box: Object, times: i32) {
         println!("hook: open {times}");
+    }
+
+    "MyApp.Methods:Text" => fn on_text(text: Option<Str>) {
+        println!("hook: {:?} {text:?}", text.map(|text| text.as_utf16().len()));
+    }
+
+    "MyApp.Methods:Arrays" => fn on_arrays(
+        numbers: &[i32], flags: &[u8], positions: &[Position], names: Option<&[Option<Str>]>,
+    ) {
+        println!("hook: {numbers:?} {flags:?} {positions:?} {names:?}");
+    }
+
+    "MyApp.Methods:Structs" => fn on_structs(
+        vector: Vector3, position: Position, big: Big, last: Vector3,
+    ) {
+        println!("hook: {vector:?} {position:?} {big:?} {last:?}");
+    }
+
+    "MyApp.Methods:References" => fn on_references(
+        number: &Cell<i32>, _result: &f64, position: &Position, text: &Option<Str>,
+        color: &Cell<u8>,
+    ) {
+        println!("hook: {} {position:?} {text:?} {}", number.get(), color.get());
+        number.set(number.get() + 10);
+        color.set(200);
+    }
+
+    "MyApp.Position:Move" => fn on_move(position: &Cell<Position>, distance: i16) {
+        println!("hook: {:?} {distance}", position.get());
+        position.set(Position { x: -0.5, ..position.get() });
+    }
+
+    "MyApp.Methods:Check" => fn on_check(text: Str, numbers: &[i64]) {
+        if CHECKS.fetch_add(1, Ordering::Relaxed) == 0 {
+            println!("hook: checks");
+        }
+        for _ in 0..2 {
+            // Objects that have moved read as something else from now on.
+            if text.to_string() != format!("{} {}", numbers[0], numbers[1]) {
+                println!("hook: {text} {numbers:?}");
+            }
+            thread::sleep(Duration::from_micros(50));
+        }
     }
 
     "MyApp.Methods:Loop" => fn on_loop(count: i32) {

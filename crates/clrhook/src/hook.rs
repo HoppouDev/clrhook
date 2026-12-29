@@ -2,8 +2,9 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use crate::layout::Layouts;
 use crate::metadata::CsType;
-use crate::types::Type;
+use crate::types::{Scope, Type};
 
 /// A function that a method calls.
 #[derive(Debug)]
@@ -23,6 +24,7 @@ pub struct Parameter {
     pub(crate) name: &'static str,
     pub(crate) raw: &'static [u8],
     pub(crate) matches: fn(CsType<'_>) -> bool,
+    pub(crate) prepare: fn(&mut Layouts<'_>),
 }
 
 impl Parameter {
@@ -33,15 +35,18 @@ impl Parameter {
             name,
             raw: T::RAW,
             matches: T::matches,
+            prepare: T::prepare,
         }
     }
 }
 
 /// Runs a hook, which returns the name of a parameter if that is null against its will.
-pub fn run(target: &str, hook: impl FnOnce() -> Result<(), &'static str>) {
+///
+/// No type can outlive the call, because the hook has to work with every scope.
+pub fn run(target: &str, hook: impl for<'call> FnOnce(Scope<'call>) -> Result<(), &'static str>) {
     // A panic that reaches .NET code ends the program, and its message is already out.
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        if let Err(parameter) = hook() {
+        if let Err(parameter) = hook(Scope::new()) {
             eprintln!("clrhook: skipped the hook of {target}, because `{parameter}` is null");
         }
     }));

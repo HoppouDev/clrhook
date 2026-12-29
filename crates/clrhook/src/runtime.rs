@@ -1,8 +1,8 @@
 //! Calls into the runtime, with failures as errors.
 
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
 
-use clr_profiler_sys::{AbiTransferable, HRESULT, IUnknown, Interface};
+use clr_profiler_sys::{AbiTransferable, HRESULT, ICorProfilerInfo10, IUnknown, Interface};
 use thiserror::Error;
 
 /// The error `E_POINTER`, for an object that should be there.
@@ -50,4 +50,19 @@ pub(crate) unsafe fn own<I: Interface>(
     // SAFETY: The caller hands over the object, which every interface makes an `IUnknown`.
     let object = unsafe { IUnknown::from_abi(object) };
     query(call, &object)
+}
+
+/// Makes the current thread one that may load classes, which the thread of an attach isn't at first.
+///
+/// The runtime does so for every request, even for this one to take back a change of no method.
+pub(crate) fn enter(runtime: &ICorProfilerInfo10) -> Result<(), CallError> {
+    // SAFETY: Both arrays have one item, and the call may leave out the results.
+    check("RequestRevert", unsafe {
+        runtime.RequestRevert(1, &0, &0, ptr::null_mut())
+    })?;
+    let mut thread = 0;
+    // SAFETY: There is room for the thread, without which the call fails.
+    check("GetCurrentThreadID", unsafe {
+        runtime.GetCurrentThreadID(&mut thread)
+    })
 }

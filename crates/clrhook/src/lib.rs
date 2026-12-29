@@ -10,13 +10,16 @@ mod body;
 mod com;
 mod hook;
 mod install;
+mod layout;
 mod macros;
 mod metadata;
+mod object;
 mod report;
 mod runtime;
 mod types;
 
-pub use types::{Object, Type};
+pub use object::{Object, Reference, Str};
+pub use types::{Element, Type, Value};
 
 /// What the macros expand to, which is not for direct use.
 #[doc(hidden)]
@@ -25,6 +28,9 @@ pub mod private {
 
     pub use crate::com::class_object;
     pub use crate::hook::{Hook, Parameter, run};
+    pub use crate::layout::{Declaration, Field, Layouts};
+    pub use crate::metadata::CsType;
+    pub use crate::types::{ADDRESS, Scope};
 }
 
 #[doc = include_str!("../../../README.md")]

@@ -210,6 +210,73 @@ fn hands_over_objects_unless_they_are_null() {
 }
 
 #[test]
+fn hands_over_strings() {
+    check(
+        "strings",
+        &[
+            "hook: Some(5) Some(\"plain\")",
+            "5 plain",
+            "hook: Some(12) Some(\"Grüße, 世界 😀\")",
+            "12 Grüße, 世界 😀",
+            "hook: Some(0) Some(\"\")",
+            "0 ",
+            "hook: None None",
+            " ",
+        ],
+    );
+}
+
+#[test]
+fn hands_over_arrays() {
+    check(
+        "arrays",
+        &[
+            "hook: [1, -2, 3] [1, 0] [Position { layer: 1, x: 2.0, y: 3 }, Position { layer: 4, x: 5.0, y: 6 }] Some([Some(\"one\"), None, Some(\"three\")])",
+            "1 -2 3 | True False | (1 2 3) (4 5 6) | one  three",
+            "hook: [] [] [] None",
+            " |  |  | ",
+        ],
+    );
+}
+
+#[test]
+fn hands_over_structs_of_every_size() {
+    check(
+        "structs",
+        &[
+            "hook: Vector3 { x: 1.5, y: -2.5, z: 3.0 } Position { layer: 1, x: 2.0, y: 3 } Big { a: 4, inner: Position { layer: 5, x: 6.0, y: 7 }, flag: 1 } Vector3 { x: 8.0, y: 9.0, z: 10.0 }",
+            "<1.5, -2.5, 3> (1 2 3) Big { A = 4, Inner = (5 6 7), Flag = True } <8, 9, 10>",
+            "hook: Vector3 { x: 0.0, y: 0.0, z: 0.0 } Position { layer: 255, x: 0.0, y: -1 } Big { a: -9223372036854775808, inner: Position { layer: 0, x: 0.0, y: 0 }, flag: 0 } Vector3 { x: -1.0, y: -2.0, z: -3.0 }",
+            "<0, 0, 0> (255 0 -1) Big { A = -9223372036854775808, Inner = (0 0 0), Flag = False } <-1, -2, -3>",
+        ],
+    );
+}
+
+#[test]
+fn reads_and_changes_what_references_lead_to() {
+    let hooks = library("hooks");
+    on_every_runtime(|_, mut app| {
+        let before = app.run("references");
+        assert_eq!(before, ["1 0.5 (1 2 3) old Red", "moved to (1 2 13)"]);
+        app.attach(&hooks).unwrap();
+        assert_eq!(
+            app.run("references"),
+            [
+                "hook: 1 Position { layer: 1, x: 2.0, y: 3 } Some(\"old\") 0",
+                "11 5.5 (1 2 3) old Green",
+                "hook: Position { layer: 1, x: 2.0, y: 3 } 10",
+                "moved to (1 -0.5 13)",
+            ]
+        );
+    });
+}
+
+#[test]
+fn keeps_objects_in_place_during_garbage_collections() {
+    check("collections", &["hook: checks", "collected"]);
+}
+
+#[test]
 fn finds_constructors_properties_and_nested_and_generic_classes() {
     check(
         "names",
@@ -295,6 +362,15 @@ fn lists_every_mistake_and_takes_the_corrected_library() {
                 "MyApp.Methods:Generic: the hook takes (Object), but the method takes (T)",
                 "MyApp.Methods:Say: the hook fits several overloads: (object) or (string)",
                 "MyApp.Entity:Move: the method has no .NET code to change, like all abstract and native methods",
+                "MyApp.Methods:Spans: the hook takes (usize, i32), but the method takes (System.Span<int>, System.Nullable<int>)",
+                "MyApp.Methods:Text: the hook takes (Option<WrongName>), but the method takes (string)",
+                "MyApp.Methods:Arrays: the hook takes (&[u32], &[u8], &[WrongFields], Object), but the method takes (int[], bool[], MyApp.Position[], string[])",
+                "MyApp.Positon: the program has loaded no assembly with the class MyApp.Positon",
+                "MyApp.Position: the field x is of the type double, not f32",
+                "MyApp.Position: there is no field z",
+                "MyApp.Big: all fields have to be declared in this order: A, Inner, Flag",
+                "MyApp.Union: the struct has a layout that Rust can't repeat",
+                "MyApp.Player: it is no struct",
             ]
         );
         assert_eq!(app.run("overloads")[1], "long 2");

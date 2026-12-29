@@ -40,9 +40,9 @@ macro_rules! hooks {
                 target: $target,
                 function: || {
                     extern "C" fn enter($($parameter: <$type as $crate::Type>::Raw),*) {
-                        $crate::private::run($target, || {
+                        $crate::private::run($target, |_scope| {
                             // SAFETY: The method has a parameter that matches the type.
-                            $hook($(unsafe { <$type as $crate::Type>::load(&$parameter) }
+                            $hook($(unsafe { <$type as $crate::Type>::load($parameter, _scope) }
                                 .ok_or(stringify!($parameter))?),*);
                             Ok(())
                         });
@@ -54,5 +54,91 @@ macro_rules! hooks {
             // SAFETY: The runtime passes an interface to read and room for the object.
             unsafe { $crate::private::class_object(HOOKS, interface, object) }
         }
+    };
+}
+
+/// Declares a Rust struct for a C# struct of plain data.
+///
+/// It needs all fields of the C# struct in their order in memory, and attaching fails with that order if it is wrong.
+/// A field has the same name as in C#, unless that follows it as text.
+///
+/// ```
+/// clrhook::value! {
+///     #[derive(PartialEq)]
+///     struct Position = "MyApp.Position" {
+///         x: f32,
+///         y: f32,
+///         layer = "Layer": u8,
+///     }
+/// }
+/// ```
+///
+/// Objects are no plain data, so a struct can't have any:
+///
+/// ```compile_fail,E0277
+/// clrhook::value! {
+///     struct Hit = "MyApp.Hit" {
+///         source: Option<clrhook::Str<'static>>,
+///     }
+/// }
+/// ```
+#[macro_export]
+macro_rules! value {
+    (
+        $(#[$attribute:meta])*
+        $visibility:vis struct $name:ident = $class:literal {
+            $($(#[$field_attribute:meta])* $field:ident $(= $cs_name:literal)?: $type:ty),* $(,)?
+        }
+    ) => {
+        $(#[$attribute])*
+        #[allow(dead_code, reason = "a library also has to declare the fields that it doesn't use")]
+        #[derive(Clone, Copy, Debug)]
+        #[repr(C)]
+        $visibility struct $name {
+            $($(#[$field_attribute])* pub $field: $type,)*
+        }
+
+        // SAFETY: The method hands over the address of a struct, which looks the same after `prepare`.
+        unsafe impl $crate::Type for $name {
+            type Raw = ::core::option::Option<::core::ptr::NonNull<()>>;
+            type During<'call> = Self;
+            const RAW: &'static [u8] = $crate::private::ADDRESS;
+
+            fn matches(cs_type: $crate::private::CsType<'_>) -> bool {
+                cs_type.is_class($class)
+            }
+
+            fn prepare(layouts: &mut $crate::private::Layouts<'_>) {
+                layouts.check(const {
+                    &$crate::private::Declaration {
+                        class: $class,
+                        size: ::core::mem::size_of::<Self>(),
+                        fields: &[$($crate::private::Field::new::<$type>(
+                            [$($cs_name,)? ::core::stringify!($field)][0],
+                            ::core::mem::offset_of!(Self, $field),
+                            ::core::stringify!($type),
+                        )),*],
+                    }
+                });
+            }
+
+            unsafe fn load(
+                raw: Self::Raw,
+                _scope: $crate::private::Scope<'_>,
+            ) -> ::core::option::Option<Self> {
+                // SAFETY: The caller guarantees such a struct, which may be part of a packed one.
+                ::core::option::Option::Some(unsafe { raw?.cast::<Self>().read_unaligned() })
+            }
+        }
+
+        // SAFETY: `prepare` compares its size and all fields with those of the C# struct.
+        unsafe impl $crate::Element for $name {
+            fn fits(cs_type: $crate::private::CsType<'_>) -> bool {
+                cs_type.is_class($class)
+            }
+        }
+
+        // SAFETY: All fields are plain data.
+        unsafe impl $crate::Value for $name {}
     };
 }

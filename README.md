@@ -39,7 +39,7 @@ hooks! {
 }
 ```
 
-The method calls the function directly and hands over its arguments, so there is no C# code in between and no copy of the data.
+The method calls the function directly and hands over its arguments, so there is no C# code in between and no copy of strings, arrays or objects.
 The function takes all of the method's parameters, after the object itself if the method isn't static, and their types pick the overload:
 
 | C# | Rust |
@@ -50,13 +50,32 @@ The function takes all of the method's parameters, after the object itself if th
 | `char` | `u16` |
 | enum | the type of its numbers, which is `i32` unless the enum names another |
 | pointer | `usize` |
-| class, interface, array or other object | `Object` |
-| anything that can be null | `Option`, such as `Option<Object>` |
+| `string` | `Str` |
+| struct | a type declared with `value!` |
+| array | `&[T]`, such as `&[i32]` |
+| class, interface or other object | `Object` |
+| any object that can be null | `Option`, such as `Option<Str>` |
+| `ref`, `out` or `in` | `&T` to read it, or `&Cell<T>` to change a number or struct |
+
+In an array or behind a reference, a `bool` is a `u8`, and objects are always an `Option`, as in `&[Option<Str>]`.
+
+`value!` declares a struct with its name in C# and all of its fields:
+
+```rust
+clrhook::value! {
+    struct Position = "MyApp.Position" {
+        x: f32,
+        y: f32,
+        layer = "Layer": u8, // a field or property with another name in C#
+    }
+}
+```
 
 When a hook panics, or gets a null without `Option`, a message goes to the program's stderr and the method runs as usual.
 
 Hooks run on the program's own threads, and the garbage collector waits for them.
 Give slow work to a Rust thread through a channel.
+The program's other threads go on meanwhile, so nothing should change an array or a `ref` that a hook is reading.
 
 ## Attach a hook library
 
@@ -78,7 +97,8 @@ You can then attach the corrected library.
 
 - The program must have loaded the assembly of a hooked class, which .NET does when it first uses something from it.
 - A method that is already running calls its hook from the next time on.
-- Parameters of a bare generic type such as `T` aren't possible, but other methods of generic classes are.
+- Parameters of a bare generic type such as `T` or of a generic struct such as `Span<T>` aren't possible, but other methods of generic classes are.
+- Structs with an explicit layout or with objects in them aren't possible either.
 - The runtime replaces some of its own methods with special machine code, such as `String.Length`, so their hooks never run.
 - `dotnet watch` keeps assemblies open for changes, and the runtime allows no hooks in them.
 

@@ -2,6 +2,7 @@
 // It runs the scenario named on each line of its input, and prints "done" after each.
 
 using System;
+using System.Numerics;
 using System.Threading;
 
 namespace MyApp;
@@ -48,6 +49,32 @@ static class Program
                 Player.Stats.Reset(5);
                 new Box<string>("text").Open(1);
                 new Box<int>(7).Open(2);
+                break;
+            case "strings":
+                Methods.Text("plain");
+                Methods.Text("Grüße, 世界 😀");
+                Methods.Text("");
+                Methods.Text(null);
+                break;
+            case "arrays":
+                Methods.Arrays([1, -2, 3], [true, false], [new(1, 2, 3), new(4, 5, 6)], ["one", null, "three"]);
+                Methods.Arrays([], [], [], null);
+                break;
+            case "structs":
+                Methods.Structs(new(1.5f, -2.5f, 3), new(1, 2, 3), new(4, new(5, 6, 7), true), new(8, 9, 10));
+                Methods.Structs(default, new(255, 0, -1), new(long.MinValue, default, false), new(-1, -2, -3));
+                break;
+            case "references":
+                int number = 1;
+                Position position = new(1, 2, 3);
+                string? text = "old";
+                Color color = Color.Red;
+                Methods.References(ref number, out double result, in position, ref text, ref color);
+                Console.WriteLine($"{number} {result} {position} {text} {color}");
+                position.Move(10);
+                break;
+            case "collections":
+                Methods.Collect();
                 break;
             case "bodies":
                 Methods.Loop(3);

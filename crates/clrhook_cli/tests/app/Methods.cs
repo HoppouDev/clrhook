@@ -2,6 +2,9 @@
 
 using System;
 using System.Diagnostics;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace MyApp;
 
@@ -11,8 +14,85 @@ enum Color : byte
     Green = 200,
 }
 
+// It has room for padding between and after its fields.
+struct Position(byte layer, double x, short y)
+{
+    byte layer = layer;
+    double x = x;
+    short y = y;
+
+    internal void Move(short distance)
+    {
+        y += distance;
+        Console.WriteLine($"moved to {this}");
+    }
+
+    public override readonly string ToString() => $"({layer} {x} {y})";
+}
+
+// It is too big for registers.
+readonly record struct Big(long A, Position Inner, bool Flag);
+
+[StructLayout(LayoutKind.Explicit)]
+struct Union
+{
+    [FieldOffset(0)] internal int Number;
+    [FieldOffset(0)] internal float Same;
+}
+
 static class Methods
 {
+    internal static void Text(string? text) => Console.WriteLine($"{text?.Length} {text}");
+
+    internal static void Arrays(int[] numbers, bool[] flags, Position[] positions, string?[]? names) =>
+        Console.WriteLine($"{string.Join(' ', numbers)} | {string.Join(' ', flags)} | {string.Join(' ', positions)} | {string.Join(' ', names ?? [])}");
+
+    internal static void Structs(Vector3 vector, Position position, Big big, Vector3 last) =>
+        Console.WriteLine($"{vector} {position} {big} {last}");
+
+    internal static void References(ref int number, out double result, in Position position, ref string? text, ref Color color) =>
+        result = number / 2.0;
+
+    internal static void Unions(Union union) => Console.WriteLine(union.Number);
+    internal static void Spans(Span<int> span, int? number) => Console.WriteLine($"{span.Length} {number}");
+
+    // Hands short-lived objects to a hook on some threads, while the garbage collector moves them.
+    internal static void Collect()
+    {
+        bool done = false;
+        Thread[] workers = new Thread[4];
+        for (int i = 0; i < workers.Length; i++)
+        {
+            int worker = i;
+            workers[i] = new(() =>
+            {
+                for (int round = 0; !Volatile.Read(ref done); round++)
+                {
+                    Check($"{worker} {round}", [worker, round]);
+                }
+            });
+            workers[i].Start();
+        }
+        for (int i = 0; i < 500; i++)
+        {
+            GC.Collect(0);
+        }
+        Volatile.Write(ref done, true);
+        foreach (Thread worker in workers)
+        {
+            worker.Join();
+        }
+        Console.WriteLine("collected");
+    }
+
+    internal static void Check(string text, long[] numbers)
+    {
+        if (text != $"{numbers[0]} {numbers[1]}")
+        {
+            Console.WriteLine($"{text} is wrong");
+        }
+    }
+
     internal static void Numbers(sbyte a, byte b, short c, ushort d, int e, uint f, long g, ulong h, nint i, nuint j, float k, double l, bool m, char n, Color o, DayOfWeek p) =>
         Console.WriteLine($"{a} {b} {c} {d} {e} {f} {g} {h} {i} {j} {k} {l} {m} {n} {o} {p}");
 

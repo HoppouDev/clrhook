@@ -153,6 +153,9 @@ hooks! {
     "MyApp.Methods:Loop" => fn needless_result(_count: i32) -> ControlFlow<i32> {
         ControlFlow::Break(1)
     }
+    "MyApp.Methods:Wait" => fn no_early_task(_number: i32) -> ControlFlow<Option<Object>> {
+        ControlFlow::Break(None)
+    }
     "MyApp.Methods:Strike" => fn no_object_result(
         _source: Object, _amount: i32,
     ) -> ControlFlow<Option<WrongHit>> {

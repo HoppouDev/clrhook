@@ -54,8 +54,8 @@ enum HookError {
     Skip(&'static str, String),
     #[error("`after` isn't possible for methods with tail calls")]
     TailCall,
-    #[error("`after` isn't possible for runtime-async methods")]
-    RuntimeAsync,
+    #[error("{0} isn't possible for runtime-async methods")]
+    RuntimeAsync(&'static str),
     #[error(transparent)]
     Class(#[from] ClassError),
     #[error(transparent)]
@@ -244,8 +244,12 @@ fn find_method<'a>(hook: &Hook, program: &'a Program) -> Result<Method<'a>, Hook
     if hook.after && has_tail_call(code) {
         return Err(HookError::TailCall);
     }
-    if hook.after && method.is_runtime_async {
-        return Err(HookError::RuntimeAsync);
+    // Their code returns what is in the task, which is of another type than the declared result.
+    if method.is_runtime_async && hook.after {
+        return Err(HookError::RuntimeAsync("`after`"));
+    }
+    if method.is_runtime_async && hook.skip.is_some() {
+        return Err(HookError::RuntimeAsync("skipping"));
     }
     Ok(method)
 }

@@ -241,6 +241,7 @@ You can then attach the corrected library.
 - Hooks can't change results that are structs with objects in them, such as `(string, int)`, and can't make new objects other than strings.
 - An `async` method returns its task as soon as it has to wait, so an `after` hook runs before the work is done.
 - `after` isn't possible for the runtime-async methods of .NET 11 and for methods with tail calls, which F# makes.
+  Skipping isn't possible for runtime-async methods either.
 - The runtime replaces some of its own methods with special machine code, such as `String.Length`, so their hooks never run.
 - `dotnet watch` keeps assemblies open for changes, and the runtime allows no hooks in them.
 

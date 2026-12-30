@@ -587,11 +587,14 @@ fn lists_every_mistake_and_takes_the_corrected_library() {
                 .any(|one| line.starts_with(one))
         });
         assert!(differing[0].contains("System.Private.CoreLib, System.Console"));
-        let wait = "MyApp.Methods:Wait: `after` isn't possible for runtime-async methods";
+        let wait = [
+            "MyApp.Methods:Wait: skipping isn't possible for runtime-async methods",
+            "MyApp.Methods:Wait: `after` isn't possible for runtime-async methods",
+        ];
         let expected = if major(runtime) < 11 {
             &[][..]
         } else {
-            &[wait]
+            &wait[..]
         };
         assert_eq!(&differing[1..], expected);
         assert_eq!(

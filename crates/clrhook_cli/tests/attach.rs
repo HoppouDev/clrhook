@@ -2,7 +2,8 @@
 
 #![expect(clippy::unwrap_used, reason = "a test ends when its helpers fail")]
 
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::LazyLock;
@@ -1065,6 +1066,54 @@ fn loads_a_library_once() {
         assert!(error.contains("already loaded"), "{error}");
         assert_eq!(app.run("version"), [runtime]);
     });
+}
+
+/// Attaches to a runtime that answers `status` after its library has reported a problem.
+fn attach_with_problem(status: u32) -> std::process::Output {
+    let folder = tempfile::tempdir().unwrap();
+    let socket = folder.path().join("dotnet-diagnostic-1-1-socket");
+    let listener = UnixListener::bind(socket).unwrap();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut header = [0; 20];
+            stream.read_exact(&mut header).unwrap();
+            let size = u16::from_le_bytes([header[14], header[15]]);
+            let mut message = vec![0; usize::from(size) - header.len()];
+            stream.read_exact(&mut message).unwrap();
+            // The name of the report comes last.
+            let message = String::from_utf8_lossy(&message);
+            let start = message.rfind(folder.path().to_str().unwrap()).unwrap();
+            fs::write(&message[start..], "a problem\n").unwrap();
+            stream
+                .write_all(b"DOTNET_IPC_V1\0\x18\0\xFF\0\0\0")
+                .unwrap();
+            stream.write_all(&status.to_le_bytes()).unwrap();
+        });
+        Command::new(CLRHOOK)
+            .args(["attach", "1", CLRHOOK])
+            .env("TMPDIR", folder.path())
+            .output()
+            .unwrap()
+    })
+}
+
+#[test]
+fn warns_about_problems_of_a_library_that_stays() {
+    let output = attach_with_problem(0);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("is active in process 1"));
+    let warning = String::from_utf8_lossy(&output.stderr);
+    assert!(warning.starts_with("Warning: "), "{warning}");
+    assert!(warning.ends_with("\na problem\n"), "{warning}");
+}
+
+#[test]
+fn fails_with_the_problems_of_a_library_that_was_refused() {
+    let output = attach_with_problem(0x8013_1375);
+    assert!(!output.status.success());
+    assert_eq!(output.stdout, b"");
+    assert_eq!(output.stderr, b"Error: a problem\n");
 }
 
 #[test]

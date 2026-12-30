@@ -52,9 +52,18 @@ fn attach(pid: u32, library: &Path) -> anyhow::Result<()> {
     let report = NamedTempFile::new().context("can't create a file for the library's report")?;
     let attached = ipc::attach(&mut stream, &library, report.path().as_os_str().as_bytes());
     let problems = fs::read_to_string(&report).context("can't read the library's report")?;
-    // The library knows the reason, while the runtime only says that something failed.
-    ensure!(problems.is_empty(), "{}", problems.trim_end());
+    let problems = problems.trim_end();
+    if attached.is_err() {
+        // The library knows the reason, while the runtime only says that something failed.
+        ensure!(problems.is_empty(), "{problems}");
+    }
     attached?;
     println!("{} is active in process {pid}", library.display());
+    if !problems.is_empty() {
+        eprintln!(
+            "Warning: not all of its hooks work, and only a restart of the program removes it"
+        );
+        eprintln!("{problems}");
+    }
     Ok(())
 }

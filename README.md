@@ -379,6 +379,7 @@ A program takes only one hook library or other profiler, until it is restarted.
 
 If a hook doesn't fit, the command lists every mistake, and the program goes on as if nothing had happened.
 You can then attach the corrected library.
+If the runtime refuses to change a method after that, the command prints a warning, and all other hooks are active.
 
 ## Limits
 

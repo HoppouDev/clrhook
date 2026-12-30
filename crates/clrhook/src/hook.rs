@@ -28,8 +28,8 @@ pub struct Parameter {
     pub(crate) name: &'static str,
     pub(crate) raw: &'static [u8],
     pub(crate) matches: fn(CsType<'_>) -> bool,
-    /// The same before the method runs, when a hook can also change its arguments.
-    pub(crate) matches_before: fn(CsType<'_>) -> bool,
+    /// The same for what the hook can change: arguments before the method runs, and its result after it.
+    pub(crate) matches_changeable: fn(CsType<'_>) -> bool,
     pub(crate) prepare: fn(&mut Layouts<'_>),
 }
 
@@ -57,7 +57,7 @@ impl Parameter {
             name,
             raw: T::RAW,
             matches: T::matches,
-            matches_before: T::matches_before,
+            matches_changeable: T::matches_changeable,
             prepare: T::prepare,
         }
     }

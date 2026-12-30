@@ -15,6 +15,7 @@ use thiserror::Error;
 
 use crate::object::base_class;
 use crate::runtime::{CallError, check, own};
+use crate::types::ADDRESS;
 
 /// The runtime allows no longer names, including the null at the end.
 const MAX_NAME: usize = 1024;
@@ -403,12 +404,12 @@ impl Module {
         }
     }
 
-    /// Adds a struct to the local variables of a method, and returns its index and a token for all of them.
+    /// Adds a type to the local variables of a method, and returns its index and a token for all of them.
     pub(crate) fn add_local(
         &self,
         runtime: &ICorProfilerInfo10,
         locals: Token,
-        added: Token,
+        added: &[u8],
     ) -> Result<(u16, Token), Error> {
         let invalid = || clr_profiler_il::Error::from(ErrorKind::InvalidSignature);
         let kind = CorCallingConvention::IMAGE_CEE_CS_CALLCONV_LOCAL_SIG.bits();
@@ -429,8 +430,7 @@ impl Module {
         let mut signature = vec![kind];
         signature.extend(compress_data(count + 1).ok_or_else(invalid)?);
         signature.extend(&old[len..]);
-        signature.push(CorElementType::ELEMENT_TYPE_VALUETYPE.0 as u8);
-        signature.extend(compress_token(added).ok_or_else(invalid)?);
+        signature.extend(added);
         Ok((count as u16, self.signature_token(runtime, &signature)?))
     }
 
@@ -735,16 +735,35 @@ impl<'a> CsType<'a> {
 
     /// Returns whether it is a struct, which enums aren't.
     pub(crate) fn is_struct(self) -> bool {
-        self.struct_token().is_some()
+        let is_value = matches!(
+            self.signature,
+            TypeSignature::Class {
+                value_type: true,
+                ..
+            }
+        );
+        is_value && self.keyword().is_none()
     }
 
-    /// Returns the token of a struct.
-    pub(crate) fn struct_token(self) -> Option<Token> {
+    /// Returns the signature of a local variable for a result of this type, unless no hook can take it.
+    pub(crate) fn local(self) -> Option<Vec<u8>> {
+        let element = |one: CorElementType| Some(vec![one.0 as u8]);
         match self.signature {
+            TypeSignature::Primitive(_) if self.keyword() == Some("void") => None,
+            TypeSignature::Primitive(kind) => Some(vec![*kind]),
             TypeSignature::Class {
                 value_type: true,
                 token,
-            } if self.keyword().is_none() => Some(*token),
+            } => {
+                let mut signature = element(CorElementType::ELEMENT_TYPE_VALUETYPE)?;
+                signature.extend(compress_token(*token)?);
+                Some(signature)
+            }
+            TypeSignature::Pointer(_) | TypeSignature::FunctionPointer(_) => {
+                element(CorElementType::ELEMENT_TYPE_I)
+            }
+            TypeSignature::ByRef(_) => Some(ADDRESS.to_vec()),
+            _ if self.is_object() => element(CorElementType::ELEMENT_TYPE_OBJECT),
             _ => None,
         }
     }

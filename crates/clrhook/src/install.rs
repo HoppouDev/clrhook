@@ -9,7 +9,7 @@ use clr_profiler_sys::{
 };
 use thiserror::Error;
 
-use crate::body::{Call, add_calls, has_tail_call};
+use crate::body::{Call, ResultLocal, add_calls, has_tail_call};
 use crate::hook::{Hook, Parameter};
 use crate::layout::Layouts;
 use crate::metadata::{self, ClassError, CsType, Method, Program};
@@ -42,7 +42,9 @@ enum HookError {
     NoMethod(String),
     #[error("the hook takes ({0}), but the method takes ({1})")]
     Before(String, String),
-    #[error("the hook takes ({0}), but after the method it can only read ({1})")]
+    #[error(
+        "the hook takes ({0}), but after the method it takes ({1}) and can only change the result"
+    )]
     After(String, String),
     #[error("the hook fits several overloads: ({0})")]
     SeveralMethods(String),
@@ -141,19 +143,21 @@ fn new_code(
     let code = method.code(&program.runtime)?;
     let (after, before): (Vec<_>, Vec<_>) = hooks.iter().partition(|hook| hook.after);
     let result = CsType::new(program, method.module, &method.result);
-    let (local, locals) = match result.struct_token() {
-        Some(token) if !after.is_empty() => {
+    let local = match result.local() {
+        Some(added) if !after.is_empty() => {
             let locals = MethodHeader::parse(code)?.local_var_sig_tok();
-            let added = method.module.add_local(&program.runtime, locals, token)?;
-            (added.0, Some(added.1))
+            let runtime = &program.runtime;
+            let (index, locals) = method.module.add_local(runtime, locals, &added)?;
+            Some(ResultLocal { index, locals })
         }
-        _ => (0, None),
+        _ => None,
     };
+    let index = local.map_or(0, |local| local.index);
     let calls = |hooks: Vec<&&Hook>| -> Result<Vec<_>, CallError> {
-        let calls = hooks.iter().map(|hook| call(hook, method, program, local));
+        let calls = hooks.iter().map(|hook| call(hook, method, program, index));
         calls.collect()
     };
-    Ok(add_calls(code, &calls(before)?, &calls(after)?, locals)?)
+    Ok(add_calls(code, &calls(before)?, &calls(after)?, local)?)
 }
 
 /// Where a method has what it hands over.
@@ -262,19 +266,16 @@ fn describe(hook: &Hook, methods: &[Method<'_>], program: &Program) -> String {
 
 fn fits(hook: &Hook, method: &Method<'_>, program: &Program) -> bool {
     let types = handed_over(hook, method, program);
-    let matches = |(rust, (_, cs_type)): (&Parameter, _)| {
-        if hook.after {
-            (rust.matches)(cs_type)
-        } else {
-            (rust.matches_before)(cs_type)
-        }
+    let matches = |(rust, (source, cs_type)): (&Parameter, _)| match source {
+        Source::Argument(_) if hook.after => (rust.matches)(cs_type),
+        _ => (rust.matches_changeable)(cs_type),
     };
     hook.parameters.len() == types.len() && hook.parameters.iter().zip(types).all(matches)
 }
 
 /// Returns the call of a hook that fits, whose signature ECMA-335 encodes like that of a static method.
 ///
-/// `local` is the index of a variable for the result of the method, if that is a struct.
+/// `local` is the index of the variable for the result of the method, if the hook takes that.
 fn call(
     hook: &Hook,
     method: &Method<'_>,
@@ -305,12 +306,8 @@ fn call(
         match (source, needs_address) {
             (Source::Argument(index), false) => loads.push(Instruction::ldarg(index)),
             (Source::Argument(index), true) => loads.push(Instruction::ldarga(index)),
-            (Source::Result, false) => loads.push(Instruction::dup()),
-            (Source::Result, true) => loads.extend([
-                Instruction::dup(),
-                Instruction::stloc(local),
-                Instruction::ldloca(local),
-            ]),
+            (Source::Result, false) => loads.push(Instruction::ldloc(local)),
+            (Source::Result, true) => loads.push(Instruction::ldloca(local)),
         }
     }
     Ok(Call {

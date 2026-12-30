@@ -119,13 +119,15 @@ With `after` in front of the method, the function runs when the method returns, 
 use clrhook::{Object, hooks};
 
 hooks! {
-    after "MyApp.Player:GetArmor" => fn on_armor(armor: i32, _player: Object) {
+    after "MyApp.Player:GetArmor" => fn on_armor(armor: &mut i32, _player: Object) {
         println!("{armor} armor");
+        *armor *= 2;
     }
 }
 ```
 
-It can't change the result or the arguments, and it doesn't run when the method ends with an exception.
+It can change a result that is a number, `bool` or struct by taking it as `&mut T`, and later hooks and the caller get what it writes.
+It can't change the arguments, and it doesn't run when the method ends with an exception.
 
 Hooks run on the program's own threads, and the garbage collector waits for them.
 Give slow work to a Rust thread through a channel.

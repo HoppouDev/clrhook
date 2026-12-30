@@ -276,6 +276,31 @@ hooks! {
         println!("hook: {} after {amount}", describe(hit));
     }
 
+    after "MyApp.Methods:Shrink" => fn after_shrink(small: &mut i8, number: i32) {
+        println!("hook: {number} becomes {small}");
+        *small = -7;
+    }
+
+    after "MyApp.Methods:Shrink" => fn after_shrink_again(small: i8, _number: i32) {
+        println!("hook: {small} again");
+    }
+
+    after "MyApp.Methods:Half" => fn after_half(half: &mut f64, _number: i32) {
+        *half *= 100.0;
+    }
+
+    after "MyApp.Methods:IsOdd" => fn after_is_odd(is_odd: &mut bool, _number: i32) {
+        *is_odd = !*is_odd;
+    }
+
+    after "MyApp.Methods:Paint" => fn after_paint(color: &mut u8, _number: i32) {
+        *color = 200;
+    }
+
+    after "MyApp.Methods:Place" => fn after_place(place: &mut Position, _number: i32) {
+        place.x = 0.25;
+    }
+
     after "MyApp.Methods:First" => fn after_first(first: &Cell<i32>, _numbers: Object) {
         first.set(first.get() + 100);
     }

@@ -19,12 +19,12 @@
 /// A hook that returns a [`Flow`](crate::Flow) decides whether the method runs, which must be one that returns nothing.
 ///
 /// With `after` in front of the method, the function runs when the method returns.
-/// It takes the result first, unless there is none, and can't change that or the arguments:
+/// It takes the result first, unless there is none, and can change that but not the arguments:
 ///
 /// ```
 /// clrhook::hooks! {
-///     after "MyApp.Player:GetArmor" => fn on_armor(armor: i32, _player: clrhook::Object) {
-///         println!("{armor} armor");
+///     after "MyApp.Player:GetArmor" => fn on_armor(armor: &mut i32, _player: clrhook::Object) {
+///         *armor *= 2;
 ///     }
 /// }
 /// ```

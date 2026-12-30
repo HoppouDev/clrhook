@@ -17,20 +17,28 @@ pub(crate) struct Call {
     pub(crate) can_skip: bool,
 }
 
+/// A local variable that the calls use for the result of their method.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ResultLocal {
+    pub(crate) index: u16,
+    /// The signature of all local variables of the method, now with this one.
+    pub(crate) locals: Token,
+}
+
 /// Returns the body of a method with calls added at its start and where it returns.
-///
-/// `locals` is the new signature of its local variables, if the calls need one of their own.
 pub(crate) fn add_calls(
     body: &[u8],
     before: &[Call],
     after: &[Call],
-    locals: Option<Token>,
+    result: Option<ResultLocal>,
 ) -> Result<Vec<u8>, Error> {
     let mut editor = MethodEditor::parse(body)?;
-    if let Some(locals) = locals {
+    if let Some(result) = result {
         // A small header has no such flag, but also no variables that could need it.
-        editor.set_local_signature(locals, body[0] & ZEROED != 0);
+        editor.set_local_signature(result.locals, body[0] & ZEROED != 0);
     }
+    let store = result.map_or_else(Instruction::nop, |one| Instruction::stloc(one.index));
+    let load = result.map(|one| Instruction::ldloc(one.index));
     if !after.is_empty() {
         let instructions = Method::parse(body)?.instructions;
         let returns: Vec<_> = editor
@@ -40,9 +48,10 @@ pub(crate) fn add_calls(
             .collect();
         for (label, _) in returns {
             // Jumps to the old `ret` lead to what replaces it.
-            editor.replace(label, Instruction::nop())?;
+            editor.replace(label, store.clone())?;
             let calls = after.iter().flat_map(Call::instructions);
-            editor.insert_after(label, calls.chain([Instruction::ret()]))?;
+            let end = load.clone().into_iter().chain([Instruction::ret()]);
+            editor.insert_after(label, calls.chain(end))?;
         }
     }
     // The last call goes in first, so that each one can jump to what follows it.
@@ -56,9 +65,9 @@ pub(crate) fn add_calls(
             editor.insert_before(next, [Instruction::ret()])?;
         }
     }
-    // The function is on the stack with its arguments, and the result of the method below them.
+    // The function is on the stack with its arguments.
     let loads = before.iter().chain(after).map(|call| call.loads.len());
-    let needed = loads.max().unwrap_or(0) as u16 + 2;
+    let needed = loads.max().unwrap_or(0) as u16 + 1;
     editor.set_max_stack(editor.max_stack().max(needed));
     editor.emit()
 }
@@ -151,7 +160,7 @@ mod tests {
     fn makes_room_for_every_argument() {
         let loads = vec![Instruction::ldarg(0); 20];
         let body = add_calls(&[0x06, 0x2a], &[], &[call(&loads)], None).unwrap();
-        assert_eq!(Method::parse(&body).unwrap().header.max_stack(), 22);
+        assert_eq!(Method::parse(&body).unwrap().header.max_stack(), 21);
     }
 
     #[test]
@@ -178,7 +187,12 @@ mod tests {
             can_skip: true,
             ..call(&[])
         };
-        let body = add_calls(&body, &[skip], &[call(&[Instruction::dup()])], None).unwrap();
+        let result = ResultLocal {
+            index: 0,
+            locals: Token::from_raw(0x1100_0002),
+        };
+        let after = [call(&[Instruction::ldloca(0)])];
+        let body = add_calls(&body, &[skip], &after, Some(result)).unwrap();
         let before = [
             Opcode::LDC_I8,
             Opcode::CONV_I,
@@ -187,20 +201,21 @@ mod tests {
             Opcode::RET,
         ];
         let after = [
-            Opcode::NOP,
-            Opcode::DUP,
+            Opcode::STLOC,
+            Opcode::LDLOCA,
             Opcode::LDC_I8,
             Opcode::CONV_I,
             Opcode::CALLI,
+            Opcode::LDLOC,
             Opcode::RET,
         ];
         let own = [Opcode::LDARG_0, Opcode::BRFALSE_S];
         assert_eq!(opcodes(&body), [&before[..], &own, &after, &after].concat());
-        // The jump leads past the first of both, which has 18 bytes.
+        // The jump leads past the first of both, which has 28 bytes.
         let method = Method::parse(&body).unwrap();
         assert_eq!(
             format!("{:?}", method.instructions[6].operand),
-            "ShortInlineBrTarget(18)"
+            "ShortInlineBrTarget(28)"
         );
     }
 

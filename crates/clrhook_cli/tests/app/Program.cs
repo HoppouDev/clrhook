@@ -116,6 +116,12 @@ static class Program
                 Methods.First(numbers)++;
                 Console.WriteLine(string.Join(' ', numbers));
                 break;
+            case "new results":
+                foreach (int one in new[] { 3, 500 })
+                {
+                    Console.WriteLine($"{Methods.Shrink(one)} {Methods.Half(one)} {Methods.IsOdd(one)} {Methods.Paint(one)} {Methods.Place(one)}");
+                }
+                break;
             case "async":
                 Console.WriteLine(Methods.Wait(4).Result);
                 break;

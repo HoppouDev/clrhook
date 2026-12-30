@@ -44,12 +44,12 @@ Each type also gets to `prepare` itself, for which `value!` structs compare thei
 All mistakes are collected before the attach fails.
 Then the installation adds the call to a copy of the method's code: the arguments, the address of the function and a `calli` with its signature.
 After the call of a hook that can skip, the method returns unless the hook says `Flow::Run`.
-An `after` hook is called before every `ret`, where it gets a copy of the result and the original stays on the stack.
-The copy of a struct is in a new local variable, because nothing on the stack has an address.
+An `after` hook is called before every `ret`.
+The result waits in a new local variable meanwhile, because nothing on the stack has an address, and the method returns what is in there after the hooks.
 The default managed calling convention of that `calli` equals the C calling convention for the types in use, and doesn't tell the garbage collector that it may run.
 So objects can't move while a hook runs, but the collector has to wait for it.
 A struct is handed over by its address, because the rules for passing one in registers are complicated and differ between types.
-So is every argument that a hook takes as `&mut T`, which makes it write to the method's own copy.
+So is every argument or result that a hook takes as `&mut T`, which makes it write to the method's own copy.
 The lifetime `'call` keeps everything that a hook gets from outliving the call.
 
 `Installation::activate` asks the runtime to recompile the methods, together with those that have them inlined.

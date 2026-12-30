@@ -479,6 +479,29 @@ fn hands_over_results_wherever_a_method_returns() {
 }
 
 #[test]
+fn changes_results_for_later_hooks_and_the_caller() {
+    check_change(
+        "new results",
+        &[
+            "shrink 3",
+            "3 1.5 True Red (1 3 2)",
+            "shrink 500",
+            "100 250 False Green (1 500 2)",
+        ],
+        &[
+            "shrink 3",
+            "hook: 3 becomes 3",
+            "hook: -7 again",
+            "-7 150 False Green (1 0.25 2)",
+            "shrink 500",
+            "hook: 500 becomes 100",
+            "hook: -7 again",
+            "-7 25000 True Green (1 0.25 2)",
+        ],
+    );
+}
+
+#[test]
 fn changes_arguments_of_async_methods() {
     check_change("async", &["8"], &["hook: wait 4", "10"]);
 }
@@ -537,8 +560,9 @@ fn lists_every_mistake_and_takes_the_corrected_library() {
                 "MyApp.Methods:Meet: the hook takes (Interface, Generic, Option<Object>), but the method takes (MyApp.Entity, MyApp.IEntity, object)",
                 "MyApp.Player:Greet: the hook takes (NoStruct, Object), but the method takes (MyApp.Player, MyApp.Player)",
                 "MyApp.Methods:Inner: a hook can only skip methods that return nothing, but this one returns string",
-                "MyApp.Methods:Divide: the hook takes (i64, i32), but after the method it can only read (int, int)",
-                "MyApp.Methods:Loop: the hook takes (&mut i32), but after the method it can only read (int)",
+                "MyApp.Methods:Divide: the hook takes (i64, i32), but after the method it takes (int, int) and can only change the result",
+                "MyApp.Methods:Loop: the hook takes (&mut i32), but after the method it takes (int) and can only change the result",
+                "MyApp.Methods:NameOf: the hook takes (&mut i32, Object), but after the method it takes (string, MyApp.Player) and can only change the result",
                 "MyApp.Positon: the program has loaded no assembly with the class MyApp.Positon",
                 "MyApp.Position: the field x is of the type double, not f32",
                 "MyApp.Position: there is no field z, or it is static",

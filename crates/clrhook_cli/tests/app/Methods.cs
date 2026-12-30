@@ -176,6 +176,22 @@ static class Methods
     internal static Vector3 Scale(Vector3 vector, float factor) => vector * factor;
     internal static Big Grow(long number) => new(number, new(1, 2, 3), true);
 
+    // It returns from two places, and prints when it runs.
+    internal static sbyte Shrink(int number)
+    {
+        Console.WriteLine($"shrink {number}");
+        if (number > 100)
+        {
+            return 100;
+        }
+        return (sbyte)number;
+    }
+
+    internal static double Half(int number) => number / 2.0;
+    internal static bool IsOdd(int number) => number % 2 != 0;
+    internal static Color Paint(int number) => number > 100 ? Color.Green : Color.Red;
+    internal static Position Place(int number) => new(1, number, 2);
+
     // It has local variables of its own, also one of the type that it returns.
     internal static Hit Strike(Player source, int amount)
     {

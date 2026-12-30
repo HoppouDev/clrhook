@@ -68,9 +68,9 @@ pub unsafe trait Type {
     #[doc(hidden)]
     fn matches(cs_type: CsType<'_>) -> bool;
 
-    /// Returns the same for a parameter before the method runs, which is all that `&mut T` can stand for.
+    /// Returns the same for an argument or result that the hook can change, which is all that `&mut T` can stand for.
     #[doc(hidden)]
-    fn matches_before(cs_type: CsType<'_>) -> bool {
+    fn matches_changeable(cs_type: CsType<'_>) -> bool {
         Self::matches(cs_type)
     }
 
@@ -264,7 +264,7 @@ unsafe impl<T: Value> Type for &Cell<T> {
     }
 }
 
-// SAFETY: The method hands over the address of its own argument, which nothing else uses during the call.
+// SAFETY: The method hands over the address of its own argument or result, which nothing else uses during the call.
 unsafe impl<T: Value> Type for &mut T {
     type Raw = Option<NonNull<()>>;
     type During<'call> = &'call mut T;
@@ -274,7 +274,7 @@ unsafe impl<T: Value> Type for &mut T {
         false
     }
 
-    fn matches_before(cs_type: CsType<'_>) -> bool {
+    fn matches_changeable(cs_type: CsType<'_>) -> bool {
         T::matches(cs_type)
     }
 
@@ -288,7 +288,7 @@ unsafe impl<T: Value> Type for &mut T {
     }
 }
 
-// SAFETY: The method hands over the address of its own argument, which nothing else uses during the call.
+// SAFETY: The method hands over the address of its own argument or result, which nothing else uses during the call.
 unsafe impl Type for &mut bool {
     type Raw = Option<NonNull<()>>;
     type During<'call> = &'call mut bool;
@@ -298,7 +298,7 @@ unsafe impl Type for &mut bool {
         false
     }
 
-    fn matches_before(cs_type: CsType<'_>) -> bool {
+    fn matches_changeable(cs_type: CsType<'_>) -> bool {
         bool::matches(cs_type)
     }
 

@@ -262,6 +262,7 @@ You can then attach the corrected library.
   Other methods of generic classes are.
 - Fields can only be read, and only if they aren't static and their class isn't generic.
 - Structs with objects in them can only be changed as an argument or result, and not behind a `ref`.
+  The method also needs access to the classes of these objects, so none of them can be private to another class.
 - Hooks can't make new objects other than strings, and new strings only as a result.
 - An `async` method returns its task as soon as it has to wait, so an `after` hook runs before the work is done.
 - `after` isn't possible for the runtime-async methods of .NET 11 and for methods with tail calls, which F# makes.

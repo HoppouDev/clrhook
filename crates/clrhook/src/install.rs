@@ -142,7 +142,7 @@ fn new_code(
 ) -> Result<Vec<u8>, metadata::Error> {
     let code = method.code(&program.runtime)?;
     let (after, before): (Vec<&Hook>, Vec<&Hook>) = hooks.iter().partition(|hook| hook.after);
-    let result = CsType::new(program, method.module, &method.result);
+    let result = CsType::new(program, method.class.module, &method.result);
     let needs_local = !after.is_empty() || before.iter().any(|hook| hook.skip.is_some());
     let local = if needs_local && result.keyword() != Some("void") {
         // The JIT would trust a more precise type and leave out the check of what a hook puts there.
@@ -155,7 +155,7 @@ fn new_code(
         let added = [added, &[CorElementType::ELEMENT_TYPE_I.0 as u8]];
         let locals = MethodHeader::parse(code)?.local_var_sig_tok();
         let runtime = &program.runtime;
-        let (index, locals) = method.module.add_locals(runtime, locals, &added)?;
+        let (index, locals) = method.class.module.add_locals(runtime, locals, &added)?;
         Some(ResultLocal { index, locals })
     } else {
         None
@@ -197,7 +197,7 @@ fn find_methods<'a>(
         }
         match find_method(hook, program) {
             Ok(method) => {
-                let id = (method.module.id, method.token);
+                let id = (method.class.module.id, method.token);
                 let (_, hooks) = targets.entry(id).or_insert_with(|| (method, Vec::new()));
                 hooks.push(hook);
             }
@@ -235,7 +235,7 @@ fn find_method<'a>(hook: &Hook, program: &'a Program) -> Result<Method<'a>, Hook
     if !methods.is_empty() {
         return Err(HookError::SeveralMethods(several));
     }
-    let result = CsType::new(program, method.module, &method.result);
+    let result = CsType::new(program, method.class.module, &method.result);
     if let Some(skip) = hook.skip
         && !(skip.matches)(result)
     {
@@ -276,12 +276,12 @@ fn changed_objects(
         .map(|(_, one)| one)
         .collect();
     if hook.skip.is_some_and(|skip| skip.kind == Kind::Value) {
-        let result = CsType::new(program, method.module, &method.result);
+        let result = CsType::new(program, method.class.module, &method.result);
         changed.push((Source::Replacement, result));
     }
     let mut objects = Vec::new();
     for (source, cs_type) in changed {
-        let found = cs_type.objects(method.module)?.into_iter();
+        let found = cs_type.objects(method.class)?.into_iter();
         objects.extend(found.map(|(offset, signature)| (source, offset, signature)));
     }
     Ok(objects)
@@ -293,7 +293,7 @@ fn handed_over<'a>(
     method: &'a Method<'_>,
     program: &'a Program,
 ) -> Vec<(Source, CsType<'a>)> {
-    let cs_type = |signature| CsType::new(program, method.module, signature);
+    let cs_type = |signature| CsType::new(program, method.class.module, signature);
     let result = cs_type(&method.result);
     let has_result = hook.after && result.keyword() != Some("void");
     let arguments = method.parameters.iter().map(cs_type);
@@ -372,7 +372,7 @@ fn call(
     };
     loads.push(place.map_or_else(|| Instruction::ldc_i4(0), Instruction::ldloca));
     loads.push(Instruction::conv_u());
-    let (module, runtime) = (method.module, &program.runtime);
+    let (module, runtime) = (method.class.module, &program.runtime);
     let (mut checks, mut replacement) = (Vec::new(), Vec::new());
     for (source, offset, signature) in changed_objects(hook, method, program)? {
         let (checks, address) = match source {

@@ -662,6 +662,8 @@ fn lists_every_mistake_and_takes_the_corrected_library() {
                 "MyApp.Entity:Move: the method has no .NET code to change, like all abstract and native methods",
                 "MyApp.Methods:Wrap: the hook takes (Wrapped), but the method takes (System.ValueTuple`1<T>)",
                 "MyApp.Methods:Spans: the hook takes (usize, i32), but the method takes (System.Span`1<int>, System.Nullable`1<int>)",
+                "MyApp.Methods:Locked: the method has no access to the class MyApp.Locked+Key, so hooks can't put anything there",
+                "MyApp.Methods:Locks: the method has no access to the class MyApp.Locked+Key, so hooks can't put anything there",
                 "MyApp.Methods:Split: the hook takes (NoArguments, i32), but after the method it takes (System.ValueTuple`2<byte, double>, int) and can only change the result",
                 "MyApp.Methods:Split: the hook takes (NestedArguments, i32), but after the method it takes (System.ValueTuple`2<byte, double>, int) and can only change the result",
                 "MyApp.Methods:Text: the hook takes (Option<WrongName>), but the method takes (string)",

@@ -244,6 +244,8 @@ static class Methods
     internal static (Vector3, int) Spot() => (new(1, 2, 3), 4);
     internal static (string[]?, List<int>?) Lists(object? names, object? numbers) => (null, null);
     internal static KeyValuePair<Color?, (int, Player?)> Deep(Player player) => new(Color.Red, (3, null));
+    internal static Locked Locked() => new(1);
+    internal static KeyValuePair<int, Locked> Locks() => new(1, new(2));
     internal static CancellationToken Token(object? source) => default;
 
     // Changes structs on some threads, while others force garbage collections.
@@ -352,4 +354,19 @@ class Boss(string name) : Player(name);
 class Box<T>(T value)
 {
     internal void Open(int times) => Console.WriteLine($"{value} {times}");
+}
+
+/// <summary>A struct with an object that no other class can name.</summary>
+internal readonly struct Locked
+{
+    private readonly Key key;
+
+    internal Locked(int number) => key = new Key(number);
+
+    public override string ToString() => $"{key?.Number}";
+
+    private sealed class Key(int number)
+    {
+        internal int Number => number;
+    }
 }

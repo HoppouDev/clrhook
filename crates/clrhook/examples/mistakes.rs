@@ -66,6 +66,19 @@ value! {
 }
 
 value! {
+    struct Locked<'call> = "MyApp.Locked" {
+        key: Option<Object<'call>>,
+    }
+}
+
+value! {
+    struct Sorted<'call> = "System.Collections.Generic.KeyValuePair`2<int, MyApp.Locked>" {
+        key: i32,
+        value: Locked<'call>,
+    }
+}
+
+value! {
     struct WrongSize = "System.ValueTuple`2<System.Nullable`1<int>, int>" {
         number = "Item2": i32,
         maybe = "Item1": MaybeInt,
@@ -138,6 +151,8 @@ hooks! {
     "MyApp.Methods:Wrap" => fn no_open_type(_wrapped: Wrapped) {}
     "MyApp.Methods:Spans" => fn no_generics(_span: usize, _number: i32) {}
     after "MyApp.Methods:Split" => fn wrong_argument(_pair: WrongArgument, _number: i32) {}
+    after "MyApp.Methods:Locked" => fn hidden_class(_locked: &mut Locked) {}
+    after "MyApp.Methods:Locks" => fn hidden_class_inside(_locks: &mut Sorted) {}
     after "MyApp.Methods:Pair" => fn wrong_size(_pair: WrongSize, _number: i32) {}
     after "MyApp.Methods:Split" => fn no_arguments(_pair: NoArguments, _number: i32) {}
     after "MyApp.Methods:Split" => fn nested_arguments(_pair: NestedArguments, _number: i32) {}

@@ -61,6 +61,8 @@ pub(crate) enum Error {
     Classes,
     #[error("the assembly doesn't say where it has its strings from")]
     NoCore,
+    #[error("the method has no access to the class {0}, so hooks can't put anything there")]
+    Hidden(String),
     #[error("there is no class for the type {0}, or several assemblies have one")]
     Unknown(String),
     #[error(transparent)]
@@ -118,7 +120,7 @@ pub(crate) struct Argument<'a> {
 
 /// A method with the types of its parameters, where `this` comes first, and of its result.
 pub(crate) struct Method<'a> {
-    pub(crate) module: &'a Module,
+    pub(crate) class: Class<'a>,
     pub(crate) token: mdMethodDef,
     pub(crate) parameters: Vec<TypeSignature>,
     pub(crate) result: TypeSignature,
@@ -687,7 +689,7 @@ impl<'a> Class<'a> {
             parameters.insert(0, self.this()?);
         }
         Ok(Method {
-            module: self.module,
+            class: self,
             token,
             parameters,
             result: signature.return_type,
@@ -725,6 +727,41 @@ impl<'a> Class<'a> {
     pub(crate) fn is_interface(self) -> Result<bool, CallError> {
         let (attributes, _) = self.props()?;
         Ok(attributes & CorTypeAttr::tdInterface.bits() != 0)
+    }
+
+    /// Returns whether code of another class can use it, where a protected one counts as private.
+    fn is_visible_to(self, user: Self) -> Result<bool, CallError> {
+        let kind = CorTypeAttr::tdVisibilityMask.bits() & self.props()?.0;
+        let is_here = self.module == user.module;
+        let Some(outer) = self.outer() else {
+            return Ok(is_here || kind == CorTypeAttr::tdPublic.bits());
+        };
+        if iter::successors(Some(user), |class| class.outer()).any(|class| class == outer) {
+            return Ok(true);
+        }
+        let assembly = [
+            CorTypeAttr::tdNestedAssembly.bits(),
+            CorTypeAttr::tdNestedFamORAssem.bits(),
+        ];
+        let is_shown =
+            kind == CorTypeAttr::tdNestedPublic.bits() || is_here && assembly.contains(&kind);
+        Ok(is_shown && outer.is_visible_to(user)?)
+    }
+
+    /// Returns the class around a nested one.
+    fn outer(self) -> Option<Self> {
+        let mut outer = 0;
+        // SAFETY: There is room for the outer class, without which the call fails.
+        let result = unsafe {
+            self.module
+                .import
+                .GetNestedClassProps(self.token, &mut outer)
+        };
+        check("GetNestedClassProps", result).ok()?;
+        Some(Self {
+            module: self.module,
+            token: outer,
+        })
     }
 
     /// Returns the attributes and the base class, which is nil if there is none.
@@ -816,7 +853,7 @@ impl<'a> Method<'a> {
         let (mut code, mut len) = (ptr::null(), 0);
         // SAFETY: The method is from the runtime, and there is room for both results.
         check("GetILFunctionBody", unsafe {
-            runtime.GetILFunctionBody(self.module.id, self.token, &mut code, &mut len)
+            runtime.GetILFunctionBody(self.class.module.id, self.token, &mut code, &mut len)
         })?;
         // SAFETY: The call has returned the code with its length, which lives as long as the module.
         Ok(unsafe { slice::from_raw_parts(code, len as usize) })
@@ -940,8 +977,8 @@ impl<'a> CsType<'a> {
         }
     }
 
-    /// Returns the types of all objects in a struct with their places.
-    pub(crate) fn objects(self, module: &Module) -> Result<Vec<(usize, Vec<u8>)>, Error> {
+    /// Returns the types of all objects in a struct with their places, for the code of a class.
+    pub(crate) fn objects(self, user: Class<'_>) -> Result<Vec<(usize, Vec<u8>)>, Error> {
         let mut objects = Vec::new();
         if !self.is_struct() {
             return Ok(objects);
@@ -949,25 +986,31 @@ impl<'a> CsType<'a> {
         for field in self.program.layout(&self.instance()?)?.fields {
             let cs_type = field.cs_type(self.program);
             if cs_type.is_object() {
-                objects.push((field.offset, cs_type.encode(module)?));
+                objects.push((field.offset, cs_type.encode(user)?));
             }
-            let inner = cs_type.objects(module)?.into_iter();
+            let inner = cs_type.objects(user)?.into_iter();
             objects.extend(inner.map(|(offset, one)| (field.offset + offset, one)));
         }
         Ok(objects)
     }
 
-    /// Returns the bytes of the type in a signature of a module, which learns about classes that it doesn't know.
-    pub(crate) fn encode(self, module: &Module) -> Result<Vec<u8>, Error> {
+    /// Returns the bytes of the type for the code of a class, whose module learns about classes that it doesn't know.
+    pub(crate) fn encode(self, user: Class<'_>) -> Result<Vec<u8>, Error> {
         let invalid = || clr_profiler_il::Error::from(ErrorKind::InvalidSignature);
         let number = |number: usize| compress_data(number as u32).ok_or_else(invalid);
         let class = |value_type: bool, token| -> Result<Vec<u8>, Error> {
-            let token = if self.module == module {
+            let class = self.class();
+            // The JIT would make the method throw an exception.
+            if let Some(class) = class
+                && !class.is_visible_to(user)?
+            {
+                return Err(Error::Hidden(self.module.class_name(token)?));
+            }
+            let token = if self.module == user.module {
                 token
             } else {
-                let class = self.class();
                 let class = class.ok_or_else(|| Error::Unknown(self.describe()))?;
-                module.import(&self.program.runtime, class)?
+                user.module.import(&self.program.runtime, class)?
             };
             let kind = if value_type {
                 CorElementType::ELEMENT_TYPE_VALUETYPE
@@ -978,7 +1021,7 @@ impl<'a> CsType<'a> {
             Ok([vec![kind.0 as u8], token].concat())
         };
         let part = |kind: CorElementType, part| -> Result<Vec<u8>, Error> {
-            Ok([vec![kind.0 as u8], self.part(part).encode(module)?].concat())
+            Ok([vec![kind.0 as u8], self.part(part).encode(user)?].concat())
         };
         match self.signature {
             TypeSignature::Primitive(element) => Ok(vec![*element]),
@@ -1012,7 +1055,7 @@ impl<'a> CsType<'a> {
                 bytes.extend(class(*value_type, *token)?);
                 bytes.extend(number(arguments.len())?);
                 for argument in arguments {
-                    bytes.extend(self.part(argument).encode(module)?);
+                    bytes.extend(self.part(argument).encode(user)?);
                 }
                 Ok(bytes)
             }

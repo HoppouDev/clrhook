@@ -68,6 +68,7 @@ static class Program
                 Methods.Meet(new Player("Hal") { Friend = rock }, rock, null);
                 Methods.Meet(rock, gus, new int[] { 1 });
                 Methods.Meet(rock, rock, 5);
+                Console.WriteLine(Color.Red.CompareTo(Color.Green));
                 break;
             case "null field":
                 new Rock().Move(2);

@@ -257,6 +257,8 @@ fn checks_the_class_of_every_object() {
             "hook: None meets None and None",
             "hook: a rock meets something",
             "a rock meets a rock and 5",
+            "hook: compares -200",
+            "-200",
         ],
     );
 }

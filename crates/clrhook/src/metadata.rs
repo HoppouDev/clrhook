@@ -681,11 +681,14 @@ impl<'a> Class<'a> {
 
     /// Returns whether it is a struct or an enum.
     pub(crate) fn is_struct(self) -> Result<bool, CallError> {
-        let base = self.base()?;
-        Ok(matches!(
-            base.as_deref(),
-            Some("System.ValueType" | "System.Enum")
-        ))
+        Ok(match self.base()?.as_deref() {
+            Some("System.Enum") => true,
+            // The base class of all enums is a class itself.
+            Some("System.ValueType") => {
+                self.module.class_name(Token::from_raw(self.token))? != "System.Enum"
+            }
+            _ => false,
+        })
     }
 
     pub(crate) fn is_interface(self) -> Result<bool, CallError> {

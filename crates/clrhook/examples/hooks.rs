@@ -421,6 +421,13 @@ hooks! {
         ControlFlow::Break(format!("text {number}"))
     }
 
+    // `System.Enum` is a class, although it inherits from that of all structs.
+    after "System.Enum:CompareTo" => fn after_compare(
+        order: i32, _own: Object, _other: Option<Object>,
+    ) {
+        println!("hook: compares {order}");
+    }
+
     after "System.OperatingSystem:get_ServicePack" => fn after_service_pack(
         _pack: Str, _system: Object,
     ) -> ControlFlow<String> {

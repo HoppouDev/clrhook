@@ -8,6 +8,7 @@ compile_error!("clrhook needs `panic = \"unwind\"`, or else a hook that panics e
 
 mod body;
 mod com;
+mod delegate;
 mod generic;
 mod hook;
 mod install;
@@ -35,6 +36,7 @@ pub mod private {
     pub use clr_profiler_sys::GUID;
 
     pub use crate::com::class_object;
+    pub use crate::delegate::Delegate;
     pub use crate::generic::Boxed;
     pub use crate::hook::{Hook, Outcome, Parameter, Skip, run};
     pub use crate::layout::{Declaration, Field, Layouts, View};

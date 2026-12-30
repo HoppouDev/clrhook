@@ -64,6 +64,33 @@ macro_rules! hooks {
     (@after after $(async)?) => { true };
     (@awaited $(after)?) => { false };
     (@awaited after async) => { true };
+    (
+        @hook $target:literal, $after:expr, $awaited:expr,
+        $hook:ident($($parameter:ident: $type:ty),*) $(-> $outcome:ty)?
+    ) => {
+        $crate::private::Hook {
+            target: $target,
+            function: || {
+                extern "C" fn enter(
+                    $($parameter: <$type as $crate::Type>::Raw,)*
+                    place: *mut (),
+                ) -> $crate::Flow {
+                    $crate::private::run($target, |_scope| {
+                        // SAFETY: The method has a parameter that matches the type.
+                        let outcome = $hook($(unsafe { <$type as $crate::Type>::load($parameter, _scope) }
+                            .ok_or(stringify!($parameter))?.into()),*);
+                        // SAFETY: The method hands over the place that the outcome needs.
+                        Ok(unsafe { $crate::private::Outcome::flow(outcome, place) })
+                    })
+                }
+                enter as *const ()
+            },
+            parameters: &[$($crate::private::Parameter::new::<$type>(stringify!($type))),*],
+            after: $after,
+            awaited: $awaited,
+            skip: [$($crate::private::Skip::new::<$outcome>(stringify!($outcome)),)? None][0],
+        }.checked()
+    };
     ($(
         $(#[$attribute:meta])*
         $($when:ident)* $target:literal => fn $hook:ident($($parameter:ident: $type:ty),* $(,)?)
@@ -83,28 +110,10 @@ macro_rules! hooks {
             interface: *const $crate::private::GUID,
             object: *mut *mut ::core::ffi::c_void,
         ) -> i32 {
-            const HOOKS: &[$crate::private::Hook] = &[$($crate::private::Hook {
-                target: $target,
-                function: || {
-                    extern "C" fn enter(
-                        $($parameter: <$type as $crate::Type>::Raw,)*
-                        place: *mut (),
-                    ) -> $crate::Flow {
-                        $crate::private::run($target, |_scope| {
-                            // SAFETY: The method has a parameter that matches the type.
-                            let outcome = $hook($(unsafe { <$type as $crate::Type>::load($parameter, _scope) }
-                                .ok_or(stringify!($parameter))?.into()),*);
-                            // SAFETY: The method hands over the place that the outcome needs.
-                            Ok(unsafe { $crate::private::Outcome::flow(outcome, place) })
-                        })
-                    }
-                    enter as *const ()
-                },
-                parameters: &[$($crate::private::Parameter::new::<$type>(stringify!($type))),*],
-                after: $crate::hooks!(@after $($when)*),
-                awaited: $crate::hooks!(@awaited $($when)*),
-                skip: [$($crate::private::Skip::new::<$outcome>(stringify!($outcome)),)? None][0],
-            }.checked()),+];
+            const HOOKS: &[$crate::private::Hook] = &[$($crate::hooks!(
+                @hook $target, $crate::hooks!(@after $($when)*), $crate::hooks!(@awaited $($when)*),
+                $hook($($parameter: $type),*) $(-> $outcome)?
+            )),+];
             // SAFETY: The runtime passes an interface to read and room for the object.
             unsafe { $crate::private::class_object(HOOKS, interface, object) }
         }
@@ -576,6 +585,86 @@ macro_rules! new {
                         unsafe { $crate::Made::write(self.$input, place) };
                     )*
                 }
+            }
+        };
+    };
+}
+
+/// Declares a Rust type for new delegates of a C# type, which call a function.
+///
+/// The function takes what the delegate gets and returns its result, with the same types as a hook.
+///
+/// ```
+/// use clrhook::{Object, Slot, delegate, hooks};
+///
+/// delegate! {
+///     struct Double = "System.Func`2<int, int>" => fn(number: i32) -> i32 {
+///         number * 2
+///     }
+/// }
+///
+/// hooks! {
+///     "MyApp.Player:Watch" => fn on_watch(_player: Object, change: Slot<Object, Double>) {
+///         change.set(Double);
+///     }
+/// }
+/// ```
+///
+/// All delegates of a type share the function, so what one needs to remember goes into a `static`.
+/// When the function panics, or gets a null without `Option`, a message goes to the program's stderr.
+/// The delegate then throws an `InvalidOperationException` if it has a result, and else returns.
+#[macro_export]
+macro_rules! delegate {
+    (@outcome) => { $crate::Flow };
+    (@outcome $outcome:ty) => { ::core::ops::ControlFlow<$outcome> };
+    (@end $body:expr) => {{
+        let () = $body;
+        $crate::Flow::Skip
+    }};
+    (@end $body:expr, $outcome:ty) => { ::core::ops::ControlFlow::Break($body) };
+    (
+        $(#[$attribute:meta])*
+        $visibility:vis struct $name:ident = $class:literal =>
+        fn($($parameter:ident: $type:ty),* $(,)?) $(-> $outcome:ty)? $body:block
+    ) => {
+        $(#[$attribute])*
+        #[derive(Clone, Copy, Debug)]
+        $visibility struct $name;
+
+        const _: () = {
+            fn __function<'call>(
+                $($parameter: $crate::private::Returned<'call, fn(&()) -> $type>),*
+            ) $(-> $crate::private::Returned<'call, fn(&()) -> $outcome>)? $body
+
+            fn __hook<'call>(
+                $($parameter: $crate::private::Returned<'call, fn(&()) -> $type>),*
+            ) -> $crate::private::Returned<'call, fn(&()) -> $crate::delegate!(@outcome $($outcome)?)> {
+                $crate::delegate!(@end __function($($parameter),*) $(, $outcome)?)
+            }
+
+            // SAFETY: The method makes a delegate, for which it needs nothing.
+            unsafe impl $crate::Made for $name {
+                const KIND: $crate::private::Kind =
+                    $crate::private::Kind::Delegate(&$crate::private::Delegate {
+                        hook: $crate::hooks!(
+                            @hook $class, false, false, __hook($($parameter: $type),*)
+                            -> $crate::delegate!(@outcome $($outcome)?)
+                        ),
+                        result: ::core::concat!("" $(, ::core::stringify!($outcome))?),
+                    });
+
+                fn matches(cs_type: $crate::private::CsType<'_>) -> bool {
+                    cs_type.takes($class)
+                }
+
+                fn prepare(layouts: &mut $crate::private::Layouts<'_>) {
+                    let $crate::private::Kind::Delegate(delegate) = Self::KIND else {
+                        return;
+                    };
+                    delegate.prepare(layouts);
+                }
+
+                unsafe fn write(self, _place: *mut ()) {}
             }
         };
     };

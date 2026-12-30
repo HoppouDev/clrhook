@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::ops::ControlFlow;
 
-use clrhook::{Flow, Generic as Any, Object, Slot, Str, class, hooks, new, value};
+use clrhook::{Flow, Generic as Any, Object, Slot, Str, class, delegate, hooks, new, value};
 
 value! {
     struct Vector3 = "System.Numerics.Vector3" {
@@ -199,6 +199,20 @@ new! {
     struct NewRock = "MyApp.Rock" {}
 }
 
+delegate! {
+    struct WrongDelegate = "System.Func`2<int, int>" => fn(number: f32) -> i32 {
+        number as i32
+    }
+}
+
+delegate! {
+    struct NoResult = "System.Func`2<int, int>" => fn(_number: i32) {}
+}
+
+delegate! {
+    struct NoDelegate = "MyApp.Player" => fn() {}
+}
+
 hooks! {
     "MyApp.Methods.Pick" => fn no_colon(_number: i32) {}
     "MyApp.Nobody:Pick" => fn no_class(_number: i32) {}
@@ -324,6 +338,11 @@ hooks! {
     "MyApp.Generics:Show" => fn missing_class(_value: Any<Hidden>) {}
     "MyApp.Generics:Same" => fn no_generic(_value: Any<i32>) -> ControlFlow<i32> {
         ControlFlow::Break(1)
+    }
+    "MyApp.Delegates:Apply" => fn wrong_delegate(_change: Slot<Object, WrongDelegate>, _number: i32) {}
+    "MyApp.Delegates:Apply" => fn no_delegate_result(_change: Slot<Object, NoResult>, _number: i32) {}
+    "MyApp.Delegates:Either" => fn no_delegate_type(_is_new: bool) -> ControlFlow<NoDelegate> {
+        ControlFlow::Break(NoDelegate)
     }
     "MyApp.Methods:Loop" => fn no_mistake(_count: i32) {}
 }

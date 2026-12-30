@@ -1,5 +1,7 @@
 //! Finds classes and methods by name in the assemblies of the program.
 
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::{iter, ptr, slice};
 
 use clr_profiler_il::{
@@ -85,6 +87,10 @@ pub(crate) enum ClassError {
 pub(crate) struct Program {
     pub(crate) runtime: ICorProfilerInfo10,
     modules: Vec<Module>,
+    /// The methods that modules have got, by the address of what each is for.
+    added: RefCell<BTreeMap<(ModuleID, usize), Token>>,
+    /// Whether all hooks are right, so that modules can get methods.
+    pub(crate) is_checked: Cell<bool>,
 }
 
 /// The code and metadata of an assembly.
@@ -188,7 +194,80 @@ impl Program {
             }
             modules.extend(Module::open(&runtime, id));
         }
-        Ok(Self { runtime, modules })
+        Ok(Self {
+            runtime,
+            modules,
+            added: RefCell::default(),
+            is_checked: Cell::new(false),
+        })
+    }
+
+    /// Adds a static method with a class of its own to a module, unless that already has the one with this key.
+    ///
+    /// The token leads nowhere as long as the hooks aren't checked, so that a failed attach leaves nothing behind.
+    pub(crate) fn add_method(
+        &self,
+        module: &Module,
+        key: usize,
+        signature: &[u8],
+        code: &[u8],
+    ) -> Result<Token, Error> {
+        if !self.is_checked.get() {
+            return Ok(Token::from_raw(0));
+        }
+        let mut added = self.added.borrow_mut();
+        if let Some(token) = added.get(&(module.id, key)) {
+            return Ok(*token);
+        }
+        let base = self
+            .find("System.Object")?
+            .token_for(module.global(), self)?;
+        // C# can't have such a name, so no other class does.
+        let name = to_utf16(&format!("<clrhook>{}", added.len()));
+        let kind = CorTypeAttr::tdNotPublic | CorTypeAttr::tdAbstract | CorTypeAttr::tdSealed;
+        let emit: IMetaDataEmit = open_metadata(&self.runtime, module.id, CorOpenFlags::ofWrite)?;
+        let (mut class, mut method) = (0, 0);
+        // SAFETY: The name ends with a null, no interfaces need no list, and there is room for the token.
+        check("DefineTypeDef", unsafe {
+            let base = base.as_raw();
+            emit.DefineTypeDef(name.as_ptr(), kind.bits(), base, ptr::null(), &mut class)
+        })?;
+        let (name, len) = (to_utf16("Invoke"), signature.len() as ULONG);
+        let kind = CorMethodAttr::mdAssem | CorMethodAttr::mdStatic | CorMethodAttr::mdHideBySig;
+        // SAFETY: The name ends with a null, the signature has this length, and there is room for the token.
+        check("DefineMethod", unsafe {
+            let signature = signature.as_ptr();
+            emit.DefineMethod(
+                class,
+                name.as_ptr(),
+                kind.bits(),
+                signature,
+                len,
+                0,
+                0,
+                &mut method,
+            )
+        })?;
+        // Code has to start at a multiple of 4 bytes, and the runtime uses it as long as the program runs.
+        let mut words = vec![0_u32; code.len().div_ceil(4)];
+        for (word, bytes) in words.iter_mut().zip(code.chunks(4)) {
+            let mut all = [0; 4];
+            all[..bytes.len()].copy_from_slice(bytes);
+            *word = u32::from_ne_bytes(all);
+        }
+        let code = Vec::leak(words).as_ptr();
+        // SAFETY: The method is new, and its code stays there.
+        check("SetILFunctionBody", unsafe {
+            self.runtime
+                .SetILFunctionBody(module.id, method, code.cast())
+        })?;
+        // SAFETY: The module is from the runtime, and nothing else changes its metadata meanwhile.
+        check("ApplyMetaData", unsafe {
+            self.runtime.ApplyMetaData(module.id)
+        })?;
+        let token = Token::from_raw(method);
+        added.insert((module.id, key), token);
+        Ok(token)
     }
 
     /// Finds the class with a full name such as `MyApp.Player`, `MyApp.Player+Stats` or `MyApp!MyApp.Player`.
@@ -371,6 +450,14 @@ impl<'a> Argument<'a> {
 }
 
 impl Module {
+    /// Returns the class for everything outside of a class, which every module has.
+    pub(crate) fn global(&self) -> Class<'_> {
+        Class {
+            module: self,
+            token: 0x0200_0001,
+        }
+    }
+
     /// Opens a module, or returns nothing if it is still being loaded or has no code that stays the same.
     fn open(runtime: &ICorProfilerInfo10, id: ModuleID) -> Option<Self> {
         let (mut assembly, mut flags) = (0, 0);
@@ -756,6 +843,21 @@ impl<'a> Class<'a> {
         })?;
         // SAFETY: The call has returned a signature with its length, which lives as long as the module.
         let signature = unsafe { slice::from_raw_parts(signature, len as usize) };
+        self.describe_method(token, signature, attributes, flags)
+    }
+
+    /// Returns a static method that the class doesn't have yet.
+    pub(crate) fn static_method(self, signature: &[u8]) -> Result<Method<'a>, Error> {
+        self.describe_method(0, signature, CorMethodAttr::mdStatic.bits(), 0)
+    }
+
+    fn describe_method(
+        self,
+        token: mdMethodDef,
+        signature: &[u8],
+        attributes: u32,
+        flags: u32,
+    ) -> Result<Method<'a>, Error> {
         let result_signature = result_type(signature).ok_or(ErrorKind::InvalidSignature);
         let result_signature = result_signature.map_err(clr_profiler_il::Error::from)?;
         let Signature::Method(signature) = Signature::parse(signature)? else {
@@ -810,8 +912,11 @@ impl<'a> Class<'a> {
     /// Returns whether .NET code makes objects of it with a constructor and nothing else.
     pub(crate) fn has_constructor(self) -> Result<bool, CallError> {
         let is_abstract = self.props()?.0 & CorTypeAttr::tdAbstract.bits() != 0;
-        let is_delegate = self.base()?.as_deref() == Some("System.MulticastDelegate");
-        Ok(!is_abstract && !is_delegate && !self.is_struct()?)
+        Ok(!is_abstract && !self.is_delegate()? && !self.is_struct()?)
+    }
+
+    pub(crate) fn is_delegate(self) -> Result<bool, CallError> {
+        Ok(self.base()?.as_deref() == Some("System.MulticastDelegate"))
     }
 
     /// Returns a token for the class in the code of another one.
@@ -1044,13 +1149,15 @@ impl<'a> Method<'a> {
         user: Class<'_>,
         program: &Program,
     ) -> Result<Token, Error> {
+        // This also checks whether the method has access to the class.
+        let encoded = made.encode(user)?;
         let is_generic = matches!(made.signature, TypeSignature::GenericInstance { .. });
         if !is_generic && self.class.module == user.module {
             return Ok(Token::from_raw(self.token));
         }
         let runtime = &program.runtime;
         let class = if is_generic {
-            user.module.type_token(runtime, &made.encode(user)?)?
+            user.module.type_token(runtime, &encoded)?
         } else {
             self.class.token_for(user, program)?
         };

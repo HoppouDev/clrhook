@@ -713,6 +713,53 @@ fn takes_and_changes_values_of_type_parameters() {
 }
 
 #[test]
+fn makes_delegates_that_call_functions() {
+    check_change(
+        "delegates",
+        &[
+            "6 7",
+            "a b none",
+            " b ccc dd",
+            "7 (, 0) (, 0) ",
+            "",
+            "1 0",
+            "text raised 3 3",
+            "True",
+            "20000",
+        ],
+        &[
+            "hook: a new player",
+            "10 12",
+            "clrhook: skipped the hook of System.Func`3<string, MyApp.Player, string>, because `name` is null or of another class",
+            "a of Roy b InvalidOperationException",
+            "hook: moved to 1 2 3 true",
+            " b dd ccc",
+            "10 (Roy, 1) (, 1) made 0 0  [] (, ) Red False 0 <> made 1 0  [] (, ) Red False 0 <>",
+            "System.Func`2[System.Int32,System.Int32]",
+            "hook: called",
+            "0 0",
+            "hook: raised 3",
+            "text raised 3 0",
+            "True",
+            "0",
+        ],
+    );
+}
+
+#[test]
+fn keeps_panics_of_delegates_away_from_the_program() {
+    let hooks = library("hooks");
+    on_every_runtime(|_, mut app| {
+        app.attach(&hooks).unwrap();
+        let lines = app.run("failing delegates");
+        let panics = lines.iter().filter(|line| *line == "expected").count();
+        assert_eq!(panics, 2, "{lines:?}");
+        assert!(lines.contains(&"InvalidOperationException".to_owned()));
+        assert_eq!(lines.last().unwrap(), "survived");
+    });
+}
+
+#[test]
 fn changes_results_that_are_generic_structs() {
     check_change(
         "generic structs",
@@ -878,6 +925,9 @@ const MISTAKES: &[&str] = &[
     "MyApp.Methods:Loop: the hook takes (Any<i32>), but the method takes (int)",
     "MyApp.Generics:Narrow: the `T` of the method can also be a `ref struct`, which never becomes an object",
     "MyApp.Generics:Same: the hook returns ControlFlow<i32>, which isn't possible for a method that returns T",
+    "MyApp.Delegates:Apply: the function for System.Func`2<int, int> takes (f32) and returns i32, but the delegate takes (int) and returns int",
+    "MyApp.Delegates:Apply: the function for System.Func`2<int, int> takes (i32) and returns nothing, but the delegate takes (int) and returns int",
+    "MyApp.Delegates:Either: MyApp.Player is no delegate type, so `delegate!` can't make one",
     "System.ValueTuple`2<byte, double>: the field Item2 is of the type double, not f32",
     "System.ValueTuple`2<System.Nullable`1<int>, int>: it takes 16 bytes in C# and 12 in Rust, so put `#[repr(align(8))]` in front of it",
     "System.Nullable`1: System.Nullable`1 is generic, so add its types, as in `System.Nullable`1<int>`",

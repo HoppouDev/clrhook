@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use clr_profiler_il::{Instruction, MethodHeader, Opcode, compress_data};
 use clr_profiler_sys::{
     COR_PRF_MONITOR, COR_PRF_REJIT_FLAGS, CorElementType, ICorProfilerInfo10, IUnknown, ModuleID,
-    ULONG, mdMethodDef,
+    Token, ULONG, mdMethodDef,
 };
 use thiserror::Error;
 
@@ -13,7 +13,7 @@ use crate::body::{Awaited, Call, Changes, add_calls, branch, has_tail_call};
 use crate::hook::{Hook, Parameter};
 use crate::layout::Layouts;
 use crate::make::{self, Kind, MakeError};
-use crate::metadata::{self, ClassError, CsType, Method, Program};
+use crate::metadata::{self, ClassError, CsType, Method, Module, Program};
 use crate::object::{OBJECT, STRING_LEN, STRING_TEXT};
 use crate::runtime::{CallError, check, enter, query};
 use crate::task::{self, Completion};
@@ -104,6 +104,7 @@ impl Installation {
         enter(&program.runtime)?;
         check_strings(&program.runtime)?;
         let targets = find_methods(hooks, &program)?;
+        program.is_checked.set(true);
         let methods = targets
             .into_iter()
             .map(|(id, targets)| Ok((id, HookedMethod::new(&program, &targets)?)))
@@ -162,10 +163,7 @@ fn new_code(program: &Program, targets: &[Target<'_>]) -> Result<Vec<u8>, MakeEr
     let (after, before): (Vec<_>, Vec<_>) = others.into_iter().partition(|one| one.hook.after);
     let old = MethodHeader::parse(code).map_err(metadata::Error::from)?;
     let old = old.local_var_sig_tok();
-    let mut locals = Locals {
-        first: module.locals(old)?.0,
-        added: Vec::new(),
-    };
+    let mut locals = Locals::new(module.locals(old)?.0);
     let using = before.iter().filter(|one| one.hook.skip.is_some());
     let result = using
         .chain(&after)
@@ -201,17 +199,13 @@ fn new_code(program: &Program, targets: &[Target<'_>]) -> Result<Vec<u8>, MakeEr
         after: calls(&after, result, &mut locals)?,
         result,
         awaited,
-        locals: if locals.added.is_empty() {
-            None
-        } else {
-            Some(module.add_locals(&program.runtime, old, &locals.added)?)
-        },
+        locals: locals.token(module, old, program)?,
     };
     Ok(add_calls(code, &changes).map_err(metadata::Error::from)?)
 }
 
 /// New local variables for a method.
-struct Locals {
+pub(crate) struct Locals {
     /// The index of the first one.
     first: u16,
     /// The types of all.
@@ -219,6 +213,27 @@ struct Locals {
 }
 
 impl Locals {
+    /// Returns no variables yet, for a method that has this many.
+    pub(crate) fn new(first: u16) -> Self {
+        let added = Vec::new();
+        Self { first, added }
+    }
+
+    /// Returns a signature with these variables behind the old ones, unless there are none.
+    pub(crate) fn token(
+        &self,
+        module: &Module,
+        old: Token,
+        program: &Program,
+    ) -> Result<Option<Token>, metadata::Error> {
+        if self.added.is_empty() {
+            return Ok(None);
+        }
+        module
+            .add_locals(&program.runtime, old, &self.added)
+            .map(Some)
+    }
+
     /// Adds one and returns its index.
     fn add(&mut self, signature: Vec<u8>) -> u16 {
         self.added.push(signature);
@@ -259,12 +274,7 @@ fn find_methods<'a>(
     let mut problems = Vec::new();
     let mut layouts = Layouts::new(program);
     for hook in hooks {
-        for parameter in hook.parameters {
-            (parameter.prepare)(&mut layouts);
-        }
-        if let Some(skip) = hook.skip {
-            (skip.prepare)(&mut layouts);
-        }
+        hook.prepare(&mut layouts);
         match find_method(hook, program) {
             Ok(target) => {
                 let id = (target.method.class.module.id, target.method.token);
@@ -353,10 +363,7 @@ fn find_method<'a>(hook: &'static Hook, program: &'a Program) -> Result<Target<'
         return Err(HookError::RuntimeAsync("skipping"));
     }
     // Everything that can be wrong with what the hook makes comes to light here.
-    let mut locals = Locals {
-        first: 0,
-        added: Vec::new(),
-    };
+    let mut locals = Locals::new(0);
     call(hook, &method, program, 0, &mut locals)?;
     Ok(Target {
         hook,
@@ -409,7 +416,7 @@ fn describe(hook: &Hook, methods: &[Method<'_>], program: &Program) -> String {
     names.join(") or (")
 }
 
-fn fits(hook: &Hook, method: &Method<'_>, program: &Program) -> bool {
+pub(crate) fn fits(hook: &Hook, method: &Method<'_>, program: &Program) -> bool {
     let types = handed_over(hook, method, program);
     let matches = |(rust, (source, cs_type)): (&Parameter, _)| match source {
         Source::Argument(_) if hook.after => (rust.matches)(cs_type),
@@ -421,7 +428,7 @@ fn fits(hook: &Hook, method: &Method<'_>, program: &Program) -> bool {
 /// Returns the call of a hook that fits, whose signature ECMA-335 encodes like that of a static method.
 ///
 /// `result` is the index of the variable for the result of the method.
-fn call(
+pub(crate) fn call(
     hook: &Hook,
     method: &Method<'_>,
     program: &Program,

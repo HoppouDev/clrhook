@@ -245,6 +245,31 @@ static class Program
                 }
                 Console.WriteLine(News.CountWrong(one => Generics.Pick($"{one}", $"{one + 1}") == $"? {one + 1} true {one + 1}" && Generics.Same(one % 90 + 1) == (one % 90 + 1) * 10));
                 break;
+            case "failing delegates":
+                Console.WriteLine(Delegates.Caught(() => Delegates.Apply(number => number + 1, -1)));
+                Delegates.Failing()();
+                Console.WriteLine("survived");
+                break;
+            case "delegates":
+                Player roy = new("Roy");
+                Console.WriteLine($"{Delegates.Apply(number => number + 1, 5)} {Delegates.Apply(number => number + 1, 6)}");
+                Console.WriteLine($"{Delegates.Naming()("a", roy)} {Delegates.Naming()("b", null)} {Delegates.Caught(() => Delegates.Naming()(null, roy))}");
+                Delegates.Moving()(new(1, 2, 3), true);
+                string[] words = ["b", "ccc", "dd", ""];
+                Array.Sort(words, Delegates.Order());
+                Console.WriteLine(string.Join(' ', words));
+                int changed = 7;
+                Delegates.Changing()(ref changed, new(3, 2, 1));
+                Console.WriteLine($"{changed} {Delegates.Best()(roy)} {Delegates.Best()(null)} {string.Join<Load?>(' ', Delegates.Loads()(2))}");
+                Console.WriteLine(Delegates.Either(true));
+                Console.WriteLine($"{Delegates.Register()} {Delegates.Table().Count}");
+                Watcher<string> watcher = new("text");
+                int raised = 0;
+                watcher.Changed += number => raised += number;
+                Console.WriteLine($"{watcher.Raise(3)} {raised}");
+                Console.WriteLine(typeof(Program).Assembly.GetTypes().Length > 1 && typeof(object).Assembly.GetTypes().Length > 1);
+                Console.WriteLine(News.CountWrong(one => Delegates.Apply(number => number + 1, one) == one * 2 && Delegates.Naming()($"{one}", roy) == $"{one} of Roy"));
+                break;
             case "generic structs":
                 Console.WriteLine($"{Methods.Half((int?)8)?.ToString() ?? "null"} {Methods.Half(null)?.ToString() ?? "null"} {Methods.Split(0)} {Methods.Split(3)} {Methods.Enter(("Ida", 5))}");
                 break;

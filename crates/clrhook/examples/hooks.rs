@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use clrhook::{Flow, Generic, Object, Slot, Str, class, hooks, new, value};
+use clrhook::{Flow, Generic, Object, Slot, Str, class, delegate, hooks, new, value};
 
 value! {
     struct Vector3 = "System.Numerics.Vector3" {
@@ -296,6 +296,74 @@ new! {
 new! {
     struct NewCause = "System.FormatException" {
         message: String,
+    }
+}
+
+class! {
+    struct CancellationToken = "System.Threading.CancellationToken" {}
+}
+
+delegate! {
+    struct Double = "System.Func`2<int, int>" => fn(number: i32) -> i32 {
+        assert!(number >= 0, "expected");
+        number * 2
+    }
+}
+
+delegate! {
+    struct Naming = "System.Func`3<string, MyApp.Player, string>" => fn(name: Str, player: Option<Player>) -> String {
+        let Some(player) = player else {
+            return name.to_string();
+        };
+        format!("{name} of {}", player.name())
+    }
+}
+
+delegate! {
+    struct Moving = "System.Action`2<MyApp.Position, bool>" => fn(place: Position, flag: bool) {
+        println!("hook: moved to {} {} {} {flag}", place.layer, place.x, place.y);
+    }
+}
+
+delegate! {
+    struct Shortest = "System.Comparison`1<string>" => fn(one: Str, other: Str) -> i32 {
+        one.as_utf16().len().cmp(&other.as_utf16().len()) as i32
+    }
+}
+
+delegate! {
+    struct Changing = "MyApp.Change" => fn(number: &Cell<i32>, place: &Position) {
+        number.set(number.get() + i32::from(place.layer));
+    }
+}
+
+delegate! {
+    struct GetBest = "System.Func`2<MyApp.Player, System.ValueTuple`2<string, int>>" => fn(player: Option<Player>) -> Best {
+        Best { name: player.map(Player::name), score: 1 }
+    }
+}
+
+delegate! {
+    struct GetLoads = "System.Func`2<int, MyApp.Load[]>" => fn(count: i32) -> Vec<NewLabel> {
+        (0..count).map(|one| NewLabel { label: format!("made {one}") }).collect()
+    }
+}
+
+delegate! {
+    struct Fails = "System.Action" => fn() {
+        panic!("expected");
+    }
+}
+
+delegate! {
+    struct Called = "System.Action" => fn() {
+        println!("hook: called");
+    }
+}
+
+delegate! {
+    struct Raised = "System.Action`1<int>" => fn(number: i32) {
+        println!("hook: raised {number}");
     }
 }
 
@@ -937,6 +1005,52 @@ hooks! {
 
     "MyApp.Generics:Text" => fn on_text_parameter(_value: Generic<Object>) -> ControlFlow<Generic<String>> {
         ControlFlow::Break(Generic("made".to_owned()))
+    }
+
+    "MyApp.Delegates:Apply" => fn on_apply_delegate(change: Slot<Object, Double>, _number: i32) {
+        change.set(Double);
+    }
+
+    "MyApp.Delegates:Naming" => fn on_naming() -> ControlFlow<Naming> {
+        ControlFlow::Break(Naming)
+    }
+
+    after "MyApp.Delegates:Moving" => fn after_moving(result: Slot<Object, Moving>) {
+        result.set(Moving);
+    }
+
+    "MyApp.Delegates:Order" => fn on_order() -> ControlFlow<Shortest> {
+        ControlFlow::Break(Shortest)
+    }
+
+    "MyApp.Delegates:Changing" => fn on_changing() -> ControlFlow<Changing> {
+        ControlFlow::Break(Changing)
+    }
+
+    "MyApp.Delegates:Best" => fn on_best_delegate() -> ControlFlow<GetBest> {
+        ControlFlow::Break(GetBest)
+    }
+
+    "MyApp.Delegates:Loads" => fn on_loads_delegate() -> ControlFlow<GetLoads> {
+        ControlFlow::Break(GetLoads)
+    }
+
+    "MyApp.Delegates:Either" => fn on_either(_is_new: bool) -> ControlFlow<Double> {
+        ControlFlow::Break(Double)
+    }
+
+    "MyApp.Delegates:Failing" => fn on_failing() -> ControlFlow<Fails> {
+        ControlFlow::Break(Fails)
+    }
+
+    "System.Threading.CancellationToken:Register" => fn on_register(
+        _token: CancellationToken, callback: Slot<Object, Called>,
+    ) {
+        callback.set(Called);
+    }
+
+    "MyApp.Watcher`1:add_Changed" => fn on_changed(_watcher: Object, handler: Slot<Option<Object>, Raised>) {
+        handler.set(Raised);
     }
 
     "MyApp.Methods:Failure" => fn on_failure(text: Option<Str>) -> ControlFlow<NewError> {

@@ -49,6 +49,16 @@ pub struct Skip {
 }
 
 impl Hook {
+    /// Looks up everything that the hook takes and returns.
+    pub(crate) fn prepare(&self, layouts: &mut Layouts<'_>) {
+        for parameter in self.parameters {
+            (parameter.prepare)(layouts);
+        }
+        if let Some(skip) = self.skip {
+            (skip.prepare)(layouts);
+        }
+    }
+
     /// Checks the hook while its library is compiled, where a panic ends the build.
     ///
     /// # Panics

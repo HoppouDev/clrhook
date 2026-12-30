@@ -12,6 +12,7 @@ use clr_profiler_sys::{ClassID, CorElementType, Token};
 use thiserror::Error;
 
 use crate::body::branch;
+use crate::delegate::Delegate;
 use crate::generic::Concrete;
 use crate::hook::{Flow, Outcome};
 use crate::layout::Layouts;
@@ -60,6 +61,8 @@ pub enum Kind {
     Row(&'static Row),
     /// The method makes it as another type, and then checks whether that is a `T`.
     Generic(&'static Boxing),
+    /// The method makes a delegate that calls a function.
+    Delegate(&'static Delegate),
     /// The method calls a constructor.
     New(&'static Constructor),
 }
@@ -162,6 +165,18 @@ pub(crate) enum MakeError {
         cs_type: String,
         rust_type: &'static str,
     },
+    #[error("{0} is no delegate type, so `delegate!` can't make one")]
+    NoDelegate(&'static str),
+    #[error(
+        "the function for {class} takes ({takes}) and returns {returns}, but the delegate takes ({parameters}) and returns {result}"
+    )]
+    Function {
+        class: &'static str,
+        takes: String,
+        returns: &'static str,
+        parameters: String,
+        result: String,
+    },
     #[error("{0} is abstract, static, an interface or a delegate, so `new!` can't make one")]
     NoObjects(&'static str),
     #[error("the `T` of the method can also be a `ref struct`, which never becomes an object")]
@@ -193,6 +208,7 @@ pub(crate) struct Variable {
     message = "a hook can't make a C# value of `{Self}`",
     note = "it can return numbers, `bool`, types from `value!`, objects as an `Option` such as `Option<Str>`, and types from `new!`",
     note = "`String` makes a new string, and `Vec` a new array of anything that can be made without an object from the program",
+    note = "a type from `delegate!` makes a delegate that calls a function",
     note = "for an array with such objects, there is `[T; LEN]`, as in `[Option<Str>; 2]`"
 )]
 pub unsafe trait Made: Sized {
@@ -809,6 +825,10 @@ impl Kind {
                     code.push(Instruction::box_(class(made)?));
                 }
                 code.push(Instruction::unbox_any(class(cs_type)?));
+            }
+            Self::Delegate(delegate) => {
+                code.extend(delegate.make(user, program)?);
+                code.push(Instruction::castclass(class(cs_type)?));
             }
             Self::New(constructor) => {
                 code.extend(constructor.make(address, user, program)?);

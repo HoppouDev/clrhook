@@ -17,6 +17,7 @@ Everything that runs inside the program belongs here, and nothing here knows how
 | `generic.rs` | Values whose type is a `T` |
 | `slot.rs` | Arguments and results that a hook can replace |
 | `make.rs` | Making C# values of what a hook returns |
+| `delegate.rs` | Making delegates that call a function |
 | `install.rs` | Checking the hooks and changing the methods |
 | `layout.rs` | Looking up declared classes and structs with their fields |
 | `metadata.rs` | Finding classes, methods and fields by name |
@@ -57,6 +58,8 @@ That can include objects, which the garbage collector has to find there, so the 
 Its order in memory is up to the runtime, and the attach stores the place of each input for the hook.
 A new struct also has a place in that variable, where the method fills it field by field, because not every struct has a constructor for that.
 For a new string or array, the hook leaves the address of a copy, and the method makes an object of that length and calls back into Rust to fill it.
+A delegate can only lead to a .NET method, so the module gets one more class with a static method that calls the function like a hook.
+That happens only after all hooks have been checked, so that a failed attach leaves no such class behind.
 If the elements of an array have to be made as well, the method does that in a loop, for which it calls into Rust before each one.
 Objects that the hook has must not wait in Rust's memory for that, so an array with those has a fixed size and room for each in the variable.
 A `Slot` works the same for an argument, but the hook gets the address of a variable with two more addresses, that of the old value and that for the new one.

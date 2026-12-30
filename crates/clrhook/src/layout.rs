@@ -63,6 +63,8 @@ enum LayoutError {
     Interface,
     #[error("generic classes aren't possible, so use `Object`")]
     Generic,
+    #[error("it is generic, so add its types, as in `{0}<int>`")]
+    NoTypes(&'static str),
     #[error(transparent)]
     Class(#[from] ClassError),
     #[error(transparent)]
@@ -206,13 +208,21 @@ impl<'a> Layouts<'a> {
     }
 }
 
+/// Returns whether the name of a generic class lacks its types, whose number it ends with, as in ``List`1``.
+fn is_open(name: &str) -> bool {
+    name.contains('`') && !name.contains('<')
+}
+
 /// Returns every difference between a struct and its declaration.
 fn compare(declaration: &Declaration, program: &Program) -> Result<Vec<LayoutError>, LayoutError> {
-    let class = program.find(declaration.class)?;
-    if !class.is_struct().map_err(metadata::Error::from)? {
+    let instance = program.find_instance(declaration.class)?;
+    if !instance.class.is_struct().map_err(metadata::Error::from)? {
         return Err(LayoutError::NoStruct);
     }
-    let layout = program.layout(class)?;
+    if is_open(declaration.class) {
+        return Err(LayoutError::NoTypes(declaration.class));
+    }
+    let layout = program.layout(&instance)?;
     let (mut offsets, mut errors) = (Vec::new(), Vec::new());
     for (field, offset) in declaration.fields {
         match field.find(&layout, program) {
@@ -235,16 +245,19 @@ fn compare(declaration: &Declaration, program: &Program) -> Result<Vec<LayoutErr
 
 /// Stores where the program has the fields of a view, and returns what is wrong with them.
 fn locate(view: &View, program: &Program) -> Result<Vec<LayoutError>, LayoutError> {
-    let class = program.find(view.class)?;
+    let instance = program.find_instance(view.class)?;
+    let class = instance.class;
     if class.is_interface().map_err(metadata::Error::from)? {
         return Err(LayoutError::Interface);
     }
-    // The name in metadata ends with the number of arguments, as in ``List`1``.
-    if view.class.contains('`') {
+    let is_struct = class.is_struct().map_err(metadata::Error::from)?;
+    if !is_struct && view.class.contains('`') {
         return Err(LayoutError::Generic);
     }
-    let is_struct = class.is_struct().map_err(metadata::Error::from)?;
-    let layout = program.layout(class)?;
+    if is_open(view.class) {
+        return Err(LayoutError::NoTypes(view.class));
+    }
+    let layout = program.layout(&instance)?;
     let id = if is_struct { 0 } else { layout.id };
     view.id.store(id, Ordering::Relaxed);
     let mut errors = Vec::new();

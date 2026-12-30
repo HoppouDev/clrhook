@@ -540,6 +540,20 @@ fn makes_new_strings_during_garbage_collections() {
 }
 
 #[test]
+fn changes_results_that_are_generic_structs() {
+    check_change(
+        "generic structs",
+        &["4 null (0, 0) (3, 0.75) [(1 2 3), Red]"],
+        &[
+            "hook: MaybeInt { has_value: 1, value: 8 } MaybeInt { has_value: 1, value: 4 }",
+            "hook: MaybeInt { has_value: 0, value: 0 } MaybeInt { has_value: 0, value: 0 }",
+            "hook: Entry { key: Position { layer: 1, x: 2.0, y: 3 }, value: 0 } Ida 5",
+            "null 7 (255, -0.5) (3, 1.5) [(1 0.25 3), Green]",
+        ],
+    );
+}
+
+#[test]
 fn changes_arguments_of_async_methods() {
     check_change("async", &["8"], &["hook: wait 4", "10"]);
 }
@@ -591,7 +605,10 @@ fn lists_every_mistake_and_takes_the_corrected_library() {
                 "MyApp.Methods:Generic: the hook takes (Object), but the method takes (T)",
                 "MyApp.Methods:Say: the hook fits several overloads: (object) or (string)",
                 "MyApp.Entity:Move: the method has no .NET code to change, like all abstract and native methods",
-                "MyApp.Methods:Spans: the hook takes (usize, i32), but the method takes (System.Span<int>, System.Nullable<int>)",
+                "MyApp.Methods:Wrap: the hook takes (Wrapped), but the method takes (System.ValueTuple`1<T>)",
+                "MyApp.Methods:Spans: the hook takes (usize, i32), but the method takes (System.Span`1<int>, System.Nullable`1<int>)",
+                "MyApp.Methods:Split: the hook takes (NoArguments, i32), but after the method it takes (System.ValueTuple`2<byte, double>, int) and can only change the result",
+                "MyApp.Methods:Split: the hook takes (NestedArguments, i32), but after the method it takes (System.ValueTuple`2<byte, double>, int) and can only change the result",
                 "MyApp.Methods:Text: the hook takes (Option<WrongName>), but the method takes (string)",
                 "MyApp.Methods:Arrays: the hook takes (&[u32], &[u8], &[WrongFields], Object), but the method takes (int[], bool[], MyApp.Position[], string[])",
                 "MyApp.Methods:References: the hook takes (&mut i32, &f64, &WrongFields, &Option<Str>, &u8), but the method takes (ref int, ref double, ref MyApp.Position, ref string, ref MyApp.Color)",
@@ -608,6 +625,9 @@ fn lists_every_mistake_and_takes_the_corrected_library() {
                 "MyApp.Methods:Divide: the hook takes (i64, i32), but after the method it takes (int, int) and can only change the result",
                 "MyApp.Methods:Loop: the hook takes (&mut i32), but after the method it takes (int) and can only change the result",
                 "MyApp.Methods:NameOf: the hook takes (&mut i32, Object), but after the method it takes (string, MyApp.Player) and can only change the result",
+                "System.ValueTuple`2<byte, double>: the field Item2 is of the type double, not f32",
+                "System.Nullable`1: it is generic, so add its types, as in `System.Nullable`1<int>`",
+                "System.Nullable`1<System.Nullable`1<int>>: a type in `<>` can't be generic itself: System.Nullable`1<int>",
                 "MyApp.Positon: the program has loaded no assembly with the class MyApp.Positon",
                 "MyApp.Position: the field x is of the type double, not f32",
                 "MyApp.Position: there is no field z, or it is static",

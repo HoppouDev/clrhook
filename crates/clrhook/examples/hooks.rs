@@ -33,6 +33,34 @@ value! {
     }
 }
 
+value! {
+    struct MaybeInt = "System.Nullable`1<int>" {
+        has_value = "hasValue": u8,
+        value: i32,
+    }
+}
+
+value! {
+    struct Pair = "System.ValueTuple`2<byte, double>" {
+        second = "Item2": f64,
+        first = "Item1": u8,
+    }
+}
+
+value! {
+    struct Entry = "System.Collections.Generic.KeyValuePair`2<MyApp.Position, MyApp.Color>" {
+        key: Position,
+        value: u8,
+    }
+}
+
+class! {
+    struct Named = "System.ValueTuple`2<string, int>" {
+        name = "Item1": Str,
+        number = "Item2": i32,
+    }
+}
+
 class! {
     struct Player = "MyApp.Player" {
         level = "Level": i32,
@@ -397,6 +425,29 @@ hooks! {
         _pack: Str, _system: Object,
     ) -> ControlFlow<String> {
         ControlFlow::Break("from Rust".to_owned())
+    }
+
+    after "MyApp.Methods:Half" => fn after_half_maybe(half: &mut MaybeInt, number: MaybeInt) {
+        println!("hook: {number:?} {half:?}");
+        *half = MaybeInt { has_value: 1 - half.has_value, value: 7 };
+    }
+
+    "MyApp.Methods:Split" => fn on_split(number: i32) -> ControlFlow<Pair> {
+        if number == 0 {
+            ControlFlow::Break(Pair { first: 255, second: -0.5 })
+        } else {
+            ControlFlow::Continue(())
+        }
+    }
+
+    after "MyApp.Methods:Split" => fn after_split(pair: &mut Pair, _number: i32) {
+        pair.second *= 2.0;
+    }
+
+    after "MyApp.Methods:Enter" => fn after_enter(entry: &mut Entry, named: Named) {
+        println!("hook: {entry:?} {} {}", named.name(), named.number());
+        entry.key.x = 0.25;
+        entry.value = 200;
     }
 
     after "MyApp.Methods:First" => fn after_first(first: &Cell<i32>, _numbers: Object) {

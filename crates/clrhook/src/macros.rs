@@ -237,6 +237,17 @@ macro_rules! class {
 /// }
 /// ```
 ///
+/// The name of a generic struct ends with the number of its types and then has them, which can't be generic themselves:
+///
+/// ```
+/// clrhook::value! {
+///     struct MaybeInt = "System.Nullable`1<int>" {
+///         has_value = "hasValue": u8,
+///         value: i32,
+///     }
+/// }
+/// ```
+///
 /// Objects are no plain data, so a struct with one in it needs [`class!`] instead:
 ///
 /// ```compile_fail,E0277

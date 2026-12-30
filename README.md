@@ -85,6 +85,29 @@ value! {
 ```
 
 A hook with a `player: Player` then reads its fields with `player.health()` and `player.position().x`.
+The name of a generic struct ends with the number of its types and then has them, as errors also show it.
+So `int?` is ``System.Nullable`1<int>`` and `(int, float)` is ``System.ValueTuple`2<int, float>``.
+.NET can store the fields of a tuple in another order, and attaching fails with the right one if `value!` has them in a different order:
+
+```rust
+use clrhook::{Object, hooks, value};
+
+value! {
+    struct MaybeInt = "System.Nullable`1<int>" {
+        has_value = "hasValue": u8,
+        value: i32,
+    }
+}
+
+hooks! {
+    after "MyApp.Player:GetRank" => fn on_rank(rank: &mut MaybeInt, _player: Object) {
+        if rank.has_value == 0 {
+            *rank = MaybeInt { has_value: 1, value: 10 };
+        }
+    }
+}
+```
+
 Properties work if the compiler makes a field for them, as for `Name { get; set; }`, and so do the fields of base classes.
 
 Where C# has a base class, an interface or `object`, the hook can still take a `Player`, because the class of every object is checked.
@@ -211,9 +234,11 @@ You can then attach the corrected library.
 
 - The program must have loaded the assembly of a hooked class, which .NET does when it first uses something from it.
 - A method that is already running calls its hook from the next time on.
-- Parameters of a bare generic type such as `T` or of a generic struct such as `Span<T>` aren't possible, but other methods of generic classes are.
+- Parameters and results of a bare generic type such as `T` aren't possible, and neither are structs with such a type in them, such as `Span<T>`.
+  Other methods of generic classes are.
+- The types of a generic struct can't be generic themselves, as in `(int?, int)`.
 - Fields can only be read, and only if they aren't static and their class isn't generic.
-- Hooks can't change results that are generic structs, and can't make new objects other than strings.
+- Hooks can't change results that are structs with objects in them, such as `(string, int)`, and can't make new objects other than strings.
 - An `async` method returns its task as soon as it has to wait, so an `after` hook runs before the work is done.
 - `after` isn't possible for the runtime-async methods of .NET 11 and for methods with tail calls, which F# makes.
 - The runtime replaces some of its own methods with special machine code, such as `String.Length`, so their hooks never run.

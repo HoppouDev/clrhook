@@ -142,6 +142,9 @@ static class Program
                 Console.WriteLine($"'{Methods.Motto(0)}' {Methods.Motto(1).Replace('\0', '0')} {Methods.Motto(2).Length} {Methods.Motto(3)}");
                 Console.WriteLine($"{Methods.Echo(5)} {Methods.Any(5)} '{Environment.OSVersion.ServicePack}' {Methods.Echoes()}");
                 break;
+            case "generic structs":
+                Console.WriteLine($"{Methods.Half((int?)8)?.ToString() ?? "null"} {Methods.Half(null)?.ToString() ?? "null"} {Methods.Split(0)} {Methods.Split(3)} {Methods.Enter(("Ida", 5))}");
+                break;
             case "async":
                 Console.WriteLine(Methods.Wait(4).Result);
                 break;

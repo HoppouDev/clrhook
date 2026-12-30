@@ -46,6 +46,33 @@ value! {
     struct NoStruct = "MyApp.Player" {}
 }
 
+value! {
+    struct WrongArgument = "System.ValueTuple`2<byte, double>" {
+        first = "Item1": u8,
+        second = "Item2": f32,
+    }
+}
+
+value! {
+    struct NamedLikeParameter = "T" {
+        number = "Number": i32,
+    }
+}
+
+value! {
+    struct Wrapped = "System.ValueTuple`1<T>" {
+        content = "Item1": NamedLikeParameter,
+    }
+}
+
+value! {
+    struct NoArguments = "System.Nullable`1" {}
+}
+
+value! {
+    struct NestedArguments = "System.Nullable`1<System.Nullable`1<int>>" {}
+}
+
 class! {
     struct WrongPlayer = "MyApp.Player" {
         name: Str,
@@ -94,7 +121,11 @@ hooks! {
     "MyApp.Methods:Generic" => fn no_type(_value: Object) {}
     "MyApp.Methods:Say" => fn no_choice(_text: Object) {}
     "MyApp.Entity:Move" => fn no_code(_entity: Object, _distance: i32) {}
+    "MyApp.Methods:Wrap" => fn no_open_type(_wrapped: Wrapped) {}
     "MyApp.Methods:Spans" => fn no_generics(_span: usize, _number: i32) {}
+    after "MyApp.Methods:Split" => fn wrong_argument(_pair: WrongArgument, _number: i32) {}
+    after "MyApp.Methods:Split" => fn no_arguments(_pair: NoArguments, _number: i32) {}
+    after "MyApp.Methods:Split" => fn nested_arguments(_pair: NestedArguments, _number: i32) {}
     "MyApp.Methods:Text" => fn wrong_name(_text: Option<WrongName>) {}
     "MyApp.Methods:Arrays" => fn wrong_elements(
         _numbers: &[u32], _flags: &[u8], _positions: &[WrongFields], _names: Object,

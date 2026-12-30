@@ -26,6 +26,27 @@ const RUNTIME_ASYNC: u32 = 0x2000;
 /// The signature of `String(char*, int, int)`, which is a method of an object with three parameters and no result.
 const STRING_CONSTRUCTOR: &[u8] = &[0x20, 3, 0x01, 0x0f, 0x03, 0x08, 0x08];
 
+/// The built-in types by their number in ECMA-335, with their C# keywords and their classes.
+const KEYWORDS: [(u8, &str, &str); 17] = [
+    (0x01, "void", "System.Void"),
+    (0x02, "bool", "System.Boolean"),
+    (0x03, "char", "System.Char"),
+    (0x04, "sbyte", "System.SByte"),
+    (0x05, "byte", "System.Byte"),
+    (0x06, "short", "System.Int16"),
+    (0x07, "ushort", "System.UInt16"),
+    (0x08, "int", "System.Int32"),
+    (0x09, "uint", "System.UInt32"),
+    (0x0a, "long", "System.Int64"),
+    (0x0b, "ulong", "System.UInt64"),
+    (0x0c, "float", "System.Single"),
+    (0x0d, "double", "System.Double"),
+    (0x0e, "string", "System.String"),
+    (0x18, "nint", "System.IntPtr"),
+    (0x19, "nuint", "System.UIntPtr"),
+    (0x1c, "object", "System.Object"),
+];
+
 /// Metadata that can't be read.
 #[derive(Debug, Error)]
 pub(crate) enum Error {
@@ -46,6 +67,10 @@ pub(crate) enum ClassError {
     None(String),
     #[error("several assemblies have the class, so put one of them and `!` in front of it: {0}")]
     Several(String),
+    #[error("a type in `<>` can't be generic itself: {0}")]
+    Nested(String),
+    #[error("the metadata of the class can't be read: {0}")]
+    Metadata(#[from] CallError),
 }
 
 /// The assemblies that the program has loaded.
@@ -66,6 +91,18 @@ pub(crate) struct Module {
 pub(crate) struct Class<'a> {
     pub(crate) module: &'a Module,
     token: mdTypeDef,
+}
+
+/// A class with the types that a name has given it, which only a generic one needs.
+pub(crate) struct Instance<'a> {
+    pub(crate) class: Class<'a>,
+    arguments: Vec<Argument<'a>>,
+}
+
+/// A type that a generic class has been given.
+struct Argument<'a> {
+    class: Class<'a>,
+    signature: TypeSignature,
 }
 
 /// A method with the types of its parameters, where `this` comes first, and of its result.
@@ -140,6 +177,35 @@ impl Program {
         }
     }
 
+    /// Finds the same class together with its types, as in ``System.ValueTuple`2<int, MyApp.Color>``.
+    pub(crate) fn find_instance(&self, name: &str) -> Result<Instance<'_>, ClassError> {
+        let (class, arguments) = split_arguments(name);
+        Ok(Instance {
+            class: self.find(class)?,
+            arguments: arguments
+                .map(|name| self.find_argument(name))
+                .collect::<Result<_, _>>()?,
+        })
+    }
+
+    fn find_argument(&self, name: &str) -> Result<Argument<'_>, ClassError> {
+        if name.contains(['<', '>']) {
+            return Err(ClassError::Nested(name.to_owned()));
+        }
+        if let Some((element, _, class)) = KEYWORDS.iter().find(|(_, one, _)| *one == name) {
+            return Ok(Argument {
+                class: self.find(class)?,
+                signature: TypeSignature::Primitive(*element),
+            });
+        }
+        let class = self.find(name)?;
+        let signature = TypeSignature::Class {
+            value_type: class.is_struct()?,
+            token: Token::from_raw(class.token),
+        };
+        Ok(Argument { class, signature })
+    }
+
     fn find_all(&self, name: &str) -> Vec<Class<'_>> {
         let (assembly, class) = match name.split_once('!') {
             Some((assembly, class)) => (Some(assembly), class),
@@ -178,8 +244,8 @@ impl Program {
     /// Returns how the objects of a class look in memory, for which the program loads it.
     ///
     /// Only threads after [`enter`](crate::runtime::enter) may load one, or else the program crashes.
-    pub(crate) fn layout(&self, class: Class<'_>) -> Result<Layout<'_>, Error> {
-        let first = class.load(&self.runtime)?;
+    pub(crate) fn layout<'a>(&'a self, instance: &Instance<'a>) -> Result<Layout<'a>, Error> {
+        let first = instance.load(&self.runtime)?;
         let mut layout = Layout {
             id: first,
             size: offsets(&self.runtime, first)?.0,
@@ -207,7 +273,11 @@ impl Program {
             // A class that code has made while the program runs has no names to find.
             if let Some(module) = self.modules.iter().find(|one| one.id == module) {
                 for field in offsets(&self.runtime, id)?.1 {
-                    layout.fields.push(module.field(&field)?);
+                    let mut field = module.field(&field)?;
+                    if id == first {
+                        instance.fill_in(&mut field);
+                    }
+                    layout.fields.push(field);
                 }
             }
             id = base;
@@ -332,10 +402,7 @@ impl Module {
             TypeSignature::GenericInstance {
                 token, arguments, ..
             } => {
-                // The name in metadata ends with the number of arguments, as in ``List`1``.
-                let name = name(*token);
-                let name = name.split('`').next().unwrap_or_default();
-                format!("{name}<{}>", self.describe_all(arguments))
+                format!("{}<{}>", name(*token), self.describe_all(arguments))
             }
             TypeSignature::FunctionPointer(_) => "delegate*".to_owned(),
             TypeSignature::Modifier { element, .. } | TypeSignature::Pinned(element) => {
@@ -672,20 +739,45 @@ impl<'a> Class<'a> {
         }
     }
 
-    /// Makes the program load the class, and returns the ID that it has from then on.
-    fn load(self, runtime: &ICorProfilerInfo10) -> Result<ClassID, CallError> {
+    /// Makes the program load the class with these types, and returns the ID that it has from then on.
+    fn load(
+        self,
+        runtime: &ICorProfilerInfo10,
+        arguments: &[ClassID],
+    ) -> Result<ClassID, CallError> {
         let mut id = 0;
-        // SAFETY: The class is from the runtime, and there is room for its ID.
+        // SAFETY: All classes are from the runtime, and there is room for the ID.
         check("GetClassFromTokenAndTypeArgs", unsafe {
             runtime.GetClassFromTokenAndTypeArgs(
                 self.module.id,
                 self.token,
-                0,
-                ptr::null(),
+                arguments.len() as ULONG,
+                arguments.as_ptr(),
                 &mut id,
             )
         })?;
         Ok(id)
+    }
+}
+
+impl<'a> Instance<'a> {
+    fn load(&self, runtime: &ICorProfilerInfo10) -> Result<ClassID, CallError> {
+        let arguments = self.arguments.iter();
+        let arguments: Vec<_> = arguments
+            .map(|one| one.class.load(runtime, &[]))
+            .collect::<Result<_, _>>()?;
+        self.class.load(runtime, &arguments)
+    }
+
+    /// Gives a field the type that its `T` stands for.
+    fn fill_in(&self, field: &mut Field<'a>) {
+        let TypeSignature::GenericParameter { index, .. } = field.signature else {
+            return;
+        };
+        if let Some(argument) = self.arguments.get(index as usize) {
+            field.module = argument.class.module;
+            field.signature = argument.signature.clone();
+        }
     }
 }
 
@@ -748,13 +840,20 @@ impl<'a> CsType<'a> {
         }
     }
 
-    /// Returns whether it is the struct with this full name.
+    /// Returns whether it is the struct with this full name, which has its types if it is generic.
     #[must_use]
     pub fn is_struct_named(self, name: &str) -> bool {
+        let (class_name, _) = split_arguments(name);
+        let in_any_assembly = name.split_once('!').map_or(name, |(_, name)| name);
+        // An open type is described as `T`, which can also be the name of a class.
+        let is_open = matches!(self.signature, TypeSignature::GenericInstance { arguments, .. }
+            if arguments.iter().any(|one| matches!(one, TypeSignature::GenericParameter { .. })));
         self.is_struct()
+            && !is_open
+            && self.describe() == in_any_assembly
             && self
                 .class()
-                .is_some_and(|class| self.program.find_all(name).contains(&class))
+                .is_some_and(|class| self.program.find_all(class_name).contains(&class))
     }
 
     /// Returns whether every object of this type is one of the class with this full name.
@@ -819,6 +918,9 @@ impl<'a> CsType<'a> {
             TypeSignature::Class {
                 value_type: true,
                 ..
+            } | TypeSignature::GenericInstance {
+                value_type: true,
+                ..
             }
         );
         is_value && self.keyword().is_none()
@@ -850,6 +952,15 @@ fn offsets(
     unsafe { fields.set_len(count as usize) };
     fields.sort_by_key(|field: &COR_FIELD_OFFSET| field.ulOffset);
     Ok((size as usize, fields))
+}
+
+/// Splits the name of a generic class from those of its types, which are missing for any other.
+fn split_arguments(name: &str) -> (&str, impl Iterator<Item = &str>) {
+    let (class, arguments) = match name.split_once('<') {
+        Some((class, rest)) => (class, Some(rest.strip_suffix('>').unwrap_or(rest))),
+        None => (name, None),
+    };
+    (class, arguments.into_iter().flat_map(|all| all.split(", ")))
 }
 
 /// Parses the signature of a type, which only fields have on its own.
@@ -917,26 +1028,8 @@ fn to_utf16(name: &str) -> Vec<WCHAR> {
 
 /// Returns the C# keyword for an element type of ECMA-335.
 fn keyword(element: u8) -> &'static str {
-    match element {
-        0x01 => "void",
-        0x02 => "bool",
-        0x03 => "char",
-        0x04 => "sbyte",
-        0x05 => "byte",
-        0x06 => "short",
-        0x07 => "ushort",
-        0x08 => "int",
-        0x09 => "uint",
-        0x0a => "long",
-        0x0b => "ulong",
-        0x0c => "float",
-        0x0d => "double",
-        0x0e => "string",
-        0x18 => "nint",
-        0x19 => "nuint",
-        0x1c => "object",
-        _ => "?",
-    }
+    let found = KEYWORDS.iter().find(|(one, ..)| *one == element);
+    found.map_or("?", |(_, keyword, _)| keyword)
 }
 
 #[cfg(test)]

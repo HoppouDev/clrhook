@@ -1,6 +1,7 @@
 // The classes and methods that the hooks of the tests are for.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -224,6 +225,10 @@ static class Methods
         return wrong;
     }
 
+    internal static int? Half(int? number) => number / 2;
+    internal static (byte, double) Split(int number) => ((byte)number, number / 4.0);
+    internal static KeyValuePair<Position, Color> Enter((string Name, int Number) named) => new(new(1, 2, 3), Color.Red);
+
     // It has local variables of its own, also one of the type that it returns.
     internal static Hit Strike(Player source, int amount)
     {
@@ -247,6 +252,7 @@ static class Methods
     internal static string Outer(int number) => Inner(number);
     internal static string Inner(int number) => new StackFrame().GetMethod()!.Name;
 
+    internal static void Wrap<T>(ValueTuple<T> wrapped) => Console.WriteLine(wrapped);
     internal static void Generic<T>(T value) => Console.WriteLine(value);
 }
 

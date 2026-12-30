@@ -9,13 +9,14 @@ use clr_profiler_sys::{
 };
 use thiserror::Error;
 
-use crate::body::{Call, ResultLocal, add_calls, has_tail_call};
+use crate::body::{Awaited, Call, Changes, add_calls, has_tail_call};
 use crate::hook::{Hook, Parameter};
 use crate::layout::Layouts;
 use crate::make::{self, Kind, MakeError};
 use crate::metadata::{self, ClassError, CsType, Method, Program};
 use crate::object::{OBJECT, STRING_LEN, STRING_TEXT};
 use crate::runtime::{CallError, check, enter, query};
+use crate::task::{self, Completion};
 use crate::types::ADDRESS;
 
 /// The reasons why a library can't be used.
@@ -49,6 +50,14 @@ enum HookError {
     After(String, String),
     #[error("the hook fits several overloads: ({0})")]
     SeveralMethods(String),
+    #[error(
+        "no `async` method with these parameters has a value in its task, but the methods take ({0})"
+    )]
+    NoTask(String),
+    #[error(
+        "several `async` methods have this name, so add the types of one, as in `:Name(int)`: ({0})"
+    )]
+    SeveralTasks(String),
     #[error("the method has no .NET code to change, like all abstract and native methods")]
     NoCode,
     #[error("the hook returns {0}, which isn't possible for a method that returns {1}")]
@@ -97,7 +106,7 @@ impl Installation {
         let targets = find_methods(hooks, &program)?;
         let methods = targets
             .into_iter()
-            .map(|(id, (method, hooks))| Ok((id, HookedMethod::new(&program, &method, &hooks)?)))
+            .map(|(id, targets)| Ok((id, HookedMethod::new(&program, &targets)?)))
             .collect::<Result<_, InstallError>>()?;
         Ok(Self {
             runtime: program.runtime,
@@ -125,63 +134,101 @@ impl Installation {
 }
 
 impl HookedMethod {
-    fn new(
-        program: &Program,
-        method: &Method<'_>,
-        hooks: &[&'static Hook],
-    ) -> Result<Self, InstallError> {
-        let target = hooks.first().map_or("", |hook| hook.target);
-        let code = new_code(program, method, hooks)
-            .map_err(|source| InstallError::Body { target, source })?;
+    fn new(program: &Program, targets: &[Target<'_>]) -> Result<Self, InstallError> {
+        let target = targets.first().map_or("", |one| one.hook.target);
+        let code =
+            new_code(program, targets).map_err(|source| InstallError::Body { target, source })?;
         Ok(Self { target, code })
     }
 }
 
+/// A hook with the method whose code calls it.
+struct Target<'a> {
+    hook: &'static Hook,
+    method: Method<'a>,
+    /// Where the method hands its value over to a task, unless it returns it.
+    completion: Option<Completion>,
+}
+
 /// Returns the code of a method with the calls of its hooks.
-fn new_code(
-    program: &Program,
-    method: &Method<'_>,
-    hooks: &[&'static Hook],
-) -> Result<Vec<u8>, MakeError> {
-    let code = method.code(&program.runtime);
-    let code = code.map_err(metadata::Error::from)?;
-    let (after, before): (Vec<&Hook>, Vec<&Hook>) = hooks.iter().partition(|hook| hook.after);
-    let result = CsType::new(program, method.class.module, &method.result);
-    let needs_local = !after.is_empty() || before.iter().any(|hook| hook.skip.is_some());
-    if !needs_local || result.keyword() == Some("void") {
-        let calls = |hooks: Vec<&Hook>| -> Result<Vec<_>, MakeError> {
-            let calls = hooks.iter().map(|hook| call(hook, method, program, 0, 0));
-            calls.collect()
-        };
-        let code = add_calls(code, &calls(before)?, &calls(after)?, None);
-        return Ok(code.map_err(metadata::Error::from)?);
-    }
-    // The JIT would trust a more precise type and leave out the check of what a hook puts there.
-    let own = if result.is_object() {
-        OBJECT
-    } else {
-        method.result_signature
+fn new_code(program: &Program, targets: &[Target<'_>]) -> Result<Vec<u8>, MakeError> {
+    let Some(Target { method, .. }) = targets.first() else {
+        return Ok(Vec::new());
     };
-    // Each hook that has the method make its result also gets a variable for what that needs.
-    let mut added = vec![own.to_vec()];
-    for hook in before.iter().chain(&after) {
-        added.push(variable(hook, method, program)?);
-    }
-    let locals = MethodHeader::parse(code).map_err(metadata::Error::from)?;
-    let locals = locals.local_var_sig_tok();
-    let runtime = &program.runtime;
     let module = method.class.module;
-    let (index, locals) = module.add_locals(runtime, locals, &added)?;
-    let mut variables = index + 1..;
-    let mut calls = |hooks: Vec<&Hook>| -> Result<Vec<_>, MakeError> {
-        let calls = hooks.iter().zip(&mut variables);
+    let code = method.code(&program.runtime)?;
+    let (awaited, others): (Vec<_>, Vec<_>) =
+        targets.iter().partition(|one| one.completion.is_some());
+    let (after, before): (Vec<_>, Vec<_>) = others.into_iter().partition(|one| one.hook.after);
+    let mut added = Vec::new();
+    let using = before.iter().filter(|one| one.hook.skip.is_some());
+    let result = using
+        .chain(&after)
+        .find_map(|one| result_type(&one.method, program));
+    added.extend(result.clone());
+    let completion = awaited
+        .first()
+        .and_then(|one| Some((one, one.completion.as_ref()?)));
+    let own = added.len();
+    if let Some((target, completion)) = completion {
+        added.extend(result_type(&target.method, program));
+        let by_ref = [CorElementType::ELEMENT_TYPE_BYREF.0 as u8];
+        added.push([&by_ref[..], &completion.builder].concat());
+        added.push(OBJECT.to_vec());
+    }
+    // Each hook that has the method make its result also gets a variable for what that needs.
+    let first = added.len();
+    if !added.is_empty() {
+        for target in before.iter().chain(&after).chain(&awaited) {
+            added.push(variable(target.hook, &target.method, program)?);
+        }
+    }
+    let old = MethodHeader::parse(code).map_err(metadata::Error::from)?;
+    let runtime = &program.runtime;
+    let (index, locals) = if added.is_empty() {
+        (0, None)
+    } else {
+        let (index, locals) = module.add_locals(runtime, old.local_var_sig_tok(), &added)?;
+        (index, Some(locals))
+    };
+    let own = index + own as u16;
+    let mut variables = index + first as u16..;
+    let mut calls = |targets: Vec<&Target<'_>>, value| -> Result<Vec<_>, MakeError> {
+        let calls = targets.iter().zip(&mut variables);
         calls
-            .map(|(hook, variable)| call(hook, method, program, index, variable))
+            .map(|(one, variable)| call(one.hook, &one.method, program, value, variable))
             .collect()
     };
-    let (before, after) = (calls(before)?, calls(after)?);
-    let code = add_calls(code, &before, &after, Some(ResultLocal { index, locals }));
-    Ok(code.map_err(metadata::Error::from)?)
+    let (before, after) = (calls(before, index)?, calls(after, index)?);
+    let changes = Changes {
+        locals,
+        before,
+        after,
+        result: result.map(|_| index),
+        awaited: match completion {
+            Some((_, completion)) => Some(Awaited {
+                calls: calls(awaited.clone(), own)?,
+                completion: completion.clone(),
+                locals: own,
+            }),
+            None => None,
+        },
+    };
+    Ok(add_calls(code, &changes).map_err(metadata::Error::from)?)
+}
+
+/// Returns the type of a variable for the result of a method, unless it has none.
+fn result_type(method: &Method<'_>, program: &Program) -> Option<Vec<u8>> {
+    let result = CsType::new(program, method.class.module, &method.result);
+    if result.keyword() == Some("void") {
+        return None;
+    }
+    // The JIT would trust a more precise type and leave out the check of what a hook puts there.
+    Some(if result.is_object() {
+        OBJECT.to_vec()
+    } else {
+        method.result_signature.clone()
+    })
 }
 
 /// Returns the type of the variable in which a hook leaves what the method needs to make its result.
@@ -199,7 +246,7 @@ enum Source {
 }
 
 /// The methods to change, each with its hooks.
-type Targets<'a> = BTreeMap<(ModuleID, mdMethodDef), (Method<'a>, Vec<&'static Hook>)>;
+type Targets<'a> = BTreeMap<(ModuleID, mdMethodDef), Vec<Target<'a>>>;
 
 /// Finds the methods of all hooks, and everything that is wrong with the hooks and their types.
 fn find_methods<'a>(
@@ -217,10 +264,9 @@ fn find_methods<'a>(
             (skip.prepare)(&mut layouts);
         }
         match find_method(hook, program) {
-            Ok(method) => {
-                let id = (method.class.module.id, method.token);
-                let (_, hooks) = targets.entry(id).or_insert_with(|| (method, Vec::new()));
-                hooks.push(hook);
+            Ok(target) => {
+                let id = (target.method.class.module.id, target.method.token);
+                targets.entry(id).or_default().push(target);
             }
             Err(error) => problems.push(format!("{}: {error}", hook.target)),
         }
@@ -234,12 +280,42 @@ fn find_methods<'a>(
 }
 
 /// Finds the one overload that a hook fits.
-fn find_method<'a>(hook: &Hook, program: &'a Program) -> Result<Method<'a>, HookError> {
+fn find_method<'a>(hook: &'static Hook, program: &'a Program) -> Result<Target<'a>, HookError> {
     let (class_name, name) = hook.target.rsplit_once(':').ok_or(HookError::Colon)?;
+    // The parameters don't pick the overload of a task's value, so its name can have their types.
+    let types = name.strip_suffix(')').and_then(|name| name.split_once('('));
+    let (name, types) = match types {
+        Some((name, types)) if hook.awaited => (name, Some(types)),
+        _ => (name, None),
+    };
     let class = program.find(class_name)?;
     let mut methods = class.methods(name)?;
     if methods.is_empty() {
         return Err(HookError::NoMethod(name.to_owned()));
+    }
+    let mut completions = Vec::new();
+    if hook.awaited {
+        let all: Vec<_> = methods
+            .iter()
+            .map(|one| one.describe_parameters(program))
+            .collect();
+        let mut fitting = Vec::new();
+        for (method, parameters) in methods.iter().zip(&all) {
+            if types.is_none_or(|types| types == parameters)
+                && let Some(found) = task::find(method, program)?
+            {
+                fitting.push((parameters.clone(), found));
+            }
+        }
+        if fitting.len() > 1 {
+            let names: Vec<_> = fitting.into_iter().map(|(names, _)| names).collect();
+            return Err(HookError::SeveralTasks(names.join(") or (")));
+        }
+        let (_, (method, completion)) = fitting
+            .pop()
+            .ok_or_else(|| HookError::NoTask(all.join(") or (")))?;
+        methods = vec![method];
+        completions = vec![completion];
     }
     let overloads = describe(hook, &methods, program);
     methods.retain(|method| fits(hook, method, program));
@@ -277,7 +353,11 @@ fn find_method<'a>(hook: &Hook, program: &'a Program) -> Result<Method<'a>, Hook
     // Everything that can be wrong with what the hook makes comes to light here.
     variable(hook, &method, program)?;
     call(hook, &method, program, 0, 0)?;
-    Ok(method)
+    Ok(Target {
+        hook,
+        method,
+        completion: completions.pop().flatten(),
+    })
 }
 
 /// Returns all arguments and results that a hook can change.

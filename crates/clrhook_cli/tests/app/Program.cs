@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace MyApp;
 
@@ -202,6 +203,25 @@ static class Program
                 break;
             case "async":
                 Console.WriteLine(Methods.Wait(4).Result);
+                break;
+            case "task values":
+                Console.WriteLine($"{Methods.Fetch("text").Result} {Methods.Fetch(5).Result} {Methods.Relay().AsTask().Result} {Methods.Pack(1).Result}");
+                Console.WriteLine($"{new Box<string>("").Count(1).Result} {new Box<int>(0).Count(2).Result} {Methods.Fetches().Result}");
+                foreach (Func<int, Task> method in new Func<int, Task>[] { Methods.Visit, Methods.Order })
+                {
+                    for (int visit = 0; visit < 2; visit++)
+                    {
+                        try
+                        {
+                            method(visit).Wait();
+                            Console.WriteLine("done waiting");
+                        }
+                        catch (AggregateException error)
+                        {
+                            Console.WriteLine(error.InnerException!.GetType().Name);
+                        }
+                    }
+                }
                 break;
             case "collections":
                 Methods.Collect();

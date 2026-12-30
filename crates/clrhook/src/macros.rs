@@ -41,6 +41,18 @@
 /// }
 /// ```
 ///
+/// With `after async`, the function runs when the task of an `async` method gets its value, and takes only that:
+///
+/// ```
+/// clrhook::hooks! {
+///     after async "MyApp.Shop:GetPrice" => fn on_price(price: &mut i32) {
+///         *price /= 2;
+///     }
+/// }
+/// ```
+///
+/// If the class has several `async` methods with this name, the types of one's parameters follow it, as in `MyApp.Shop:GetPrice(string, int)`.
+///
 /// A nested class is written as `MyApp.Player+Stats` and a constructor as `MyApp.Player:.ctor`.
 /// Where several assemblies have the class, one of them goes in front, such as `MyApp!MyApp.Player:TakeDamage`.
 ///
@@ -49,10 +61,12 @@
 #[macro_export]
 macro_rules! hooks {
     (@after) => { false };
-    (@after after) => { true };
+    (@after after $(async)?) => { true };
+    (@awaited $(after)?) => { false };
+    (@awaited after async) => { true };
     ($(
         $(#[$attribute:meta])*
-        $($when:ident)? $target:literal => fn $hook:ident($($parameter:ident: $type:ty),* $(,)?)
+        $($when:ident)* $target:literal => fn $hook:ident($($parameter:ident: $type:ty),* $(,)?)
         $(-> $outcome:ty)? $body:block
     )+) => {
         $(
@@ -87,7 +101,8 @@ macro_rules! hooks {
                     enter as *const ()
                 },
                 parameters: &[$($crate::private::Parameter::new::<$type>(stringify!($type))),*],
-                after: $crate::hooks!(@after $($when)?),
+                after: $crate::hooks!(@after $($when)*),
+                awaited: $crate::hooks!(@awaited $($when)*),
                 skip: [$($crate::private::Skip::new::<$outcome>(stringify!($outcome)),)? None][0],
             }.checked()),+];
             // SAFETY: The runtime passes an interface to read and room for the object.

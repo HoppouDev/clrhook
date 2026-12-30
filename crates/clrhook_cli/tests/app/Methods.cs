@@ -319,6 +319,57 @@ static class Methods
         return number * 2;
     }
 
+    internal static async Task<string?> Fetch(string text)
+    {
+        await Task.Yield();
+        return text;
+    }
+
+    internal static async Task<string?> Fetch(int number)
+    {
+        await Task.Yield();
+        return $"{number}";
+    }
+
+    // Its own code also gives a value to a task.
+    internal static async ValueTask<int> Relay()
+    {
+        TaskCompletionSource<int> source = new();
+        source.SetResult(1);
+        try
+        {
+            return await source.Task;
+        }
+        finally
+        {
+            await Task.Yield();
+        }
+    }
+
+    internal static async Task<(int?, string?)> Pack(int number) => (number, null);
+    internal static async Task<IEntity> Visit(int number) => await Task.FromResult(new Rock());
+    internal static async Task<Load?> Order(int number) => await Task.FromResult<Load?>(null);
+    internal static async Task Rest(int number) => await Task.Yield();
+    internal static Task<int> Pass(int number) => Wait(number);
+
+    // Changes the values of many tasks, while others force garbage collections.
+    internal static async Task<int> Fetches()
+    {
+        int wrong = 0;
+        await Parallel.ForAsync(0, 20000, async (number, _) =>
+        {
+            if (number % 200 == 0)
+            {
+                GC.Collect(0);
+            }
+            if (await Fetch($"{number}") != $"<{number}>")
+            {
+                Interlocked.Increment(ref wrong);
+            }
+        });
+        return wrong;
+    }
+
     internal static void Panic(int number) => Console.WriteLine($"survived {number}");
 
     internal static string Outer(int number) => Inner(number);
@@ -385,6 +436,18 @@ class Boss(string name) : Player(name);
 
 class Box<T>(T value)
 {
+    internal async Task<int> Count(int start)
+    {
+        await Task.Yield();
+        return start + 1;
+    }
+
+    internal async Task<T> Take()
+    {
+        await Task.Yield();
+        return value;
+    }
+
     internal void Open(int times) => Console.WriteLine($"{value} {times}");
     public override string ToString() => $"{value}";
 }

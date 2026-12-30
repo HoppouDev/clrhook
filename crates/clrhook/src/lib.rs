@@ -17,6 +17,7 @@ mod metadata;
 mod object;
 mod report;
 mod runtime;
+mod task;
 mod types;
 
 pub use hook::Flow;

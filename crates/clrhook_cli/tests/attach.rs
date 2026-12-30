@@ -627,6 +627,30 @@ fn changes_arguments_of_async_methods() {
 }
 
 #[test]
+fn changes_the_values_of_tasks_and_hands_exceptions_to_them() {
+    check_change(
+        "task values",
+        &[
+            "text 5 1 (1, )",
+            "2 3 20000",
+            "done waiting",
+            "done waiting",
+            "done waiting",
+            "done waiting",
+        ],
+        &[
+            "hook: 101",
+            "<text> 5 101 (, )",
+            "20 30 0",
+            "done waiting",
+            "InvalidCastException",
+            "done waiting",
+            "ArgumentException",
+        ],
+    );
+}
+
+#[test]
 fn runs_the_method_when_its_hook_panics() {
     let hooks = library("hooks");
     on_every_runtime(|_, mut app| {
@@ -638,6 +662,77 @@ fn runs_the_method_when_its_hook_panics() {
         assert_eq!(lines.last().unwrap(), "spared 13");
     });
 }
+
+/// What is wrong with the hooks in `mistakes.rs`, except for what depends on the version of .NET.
+const MISTAKES: &[&str] = &[
+    "Error: MyApp.Methods.Pick: there is no colon between the class and the method",
+    "MyApp.Nobody:Pick: the program has loaded no assembly with the class MyApp.Nobody",
+    "MyApp.Methods:Drop: the class has no method Drop of its own",
+    "MyApp.Methods:Pick: the hook takes (f32), but the method takes (int) or (long) or (char) or (string)",
+    "MyApp.Player:Greet: the hook takes (Option<Object>), but the method takes (MyApp.Player, MyApp.Player)",
+    "MyApp.Methods:Generic: the hook takes (Object), but the method takes (T)",
+    "MyApp.Methods:Say: the hook fits several overloads: (object) or (string)",
+    "MyApp.Entity:Move: the method has no .NET code to change, like all abstract and native methods",
+    "MyApp.Methods:Wrap: the hook takes (Wrapped), but the method takes (System.ValueTuple`1<T>)",
+    "MyApp.Methods:Spans: the hook takes (usize, i32), but the method takes (System.Span`1<int>, System.Nullable`1<int>)",
+    "MyApp.Methods:Locked: the method has no access to the class MyApp.Locked+Key, so hooks can't put anything there",
+    "MyApp.Methods:Locks: the method has no access to the class MyApp.Locked+Key, so hooks can't put anything there",
+    "MyApp.Methods:Split: the hook takes (NoArguments, i32), but after the method it takes (System.ValueTuple`2<byte, double>, int) and can only change the result",
+    "MyApp.Methods:Split: the hook takes (NestedArguments, i32), but after the method it takes (System.ValueTuple`2<byte, double>, int) and can only change the result",
+    "MyApp.Methods:Text: the hook takes (Option<WrongName>), but the method takes (string)",
+    "MyApp.Methods:Arrays: the hook takes (&[u32], &[u8], &[WrongFields], Object), but the method takes (int[], bool[], MyApp.Position[], string[])",
+    "MyApp.Methods:References: the hook takes (&mut i32, &f64, &WrongFields, &Option<Str>, &u8), but the method takes (ref int, ref double, ref MyApp.Position, ref string, ref MyApp.Color)",
+    "MyApp.Player:Follow: the hook takes (WrongPlayer, Unrelated), but the method takes (MyApp.Player, MyApp.Player)",
+    "MyApp.Methods:Team: the hook takes (&[Option<Unrelated>]), but the method takes (MyApp.Player[])",
+    "MyApp.Methods:Meet: the hook takes (Interface, Generic, Option<Object>), but the method takes (MyApp.Entity, MyApp.IEntity, object)",
+    "MyApp.Player:Greet: the hook takes (NoStruct, Object), but the method takes (MyApp.Player, MyApp.Player)",
+    "MyApp.Methods:Inner: the hook returns Flow, which isn't possible for a method that returns string",
+    "MyApp.Methods:Divide: the hook returns ControlFlow<i64>, which isn't possible for a method that returns int",
+    "MyApp.Methods:Loop: the hook returns ControlFlow<i32>, which isn't possible for a method that returns void",
+    "MyApp.Methods:Strike: the hook returns ControlFlow<Option<WrongHit>>, which isn't possible for a method that returns MyApp.Hit",
+    "MyApp.Methods:NameOf: the hook returns ControlFlow<Option<Unrelated>>, which isn't possible for a method that returns string",
+    "MyApp.Methods:IsRed: the hook returns ControlFlow<String>, which isn't possible for a method that returns bool",
+    "MyApp.Methods:Divide: the hook takes (i64, i32), but after the method it takes (int, int) and can only change the result",
+    "MyApp.Methods:Loop: the hook takes (&mut i32), but after the method it takes (int) and can only change the result",
+    "MyApp.Methods:NameOf: the hook takes (&mut i32, Object), but after the method it takes (string, MyApp.Player) and can only change the result",
+    "MyApp.Methods:Make: MyApp.Player has no constructor that takes (i32), but one that takes (string)",
+    "MyApp.Methods:Make: several constructors of System.Text.StringBuilder fit: (string) or (System.Text.StringBuilder)",
+    "MyApp.Methods:Make: MyApp.Entity is abstract, static, an interface, a delegate or a struct, so `new!` can't make one",
+    "MyApp.Methods:Make: System.Action is abstract, static, an interface, a delegate or a struct, so `new!` can't make one",
+    "MyApp.Methods:Make: the method has no access to the constructor of MyApp.Single",
+    "MyApp.Methods:Make: System.Collections.Generic.List`1 is generic, so add its types, as in `System.Collections.Generic.List`1<int>`",
+    "MyApp.Methods:Make: the program has loaded no assembly with the class MyApp.Nowhere",
+    "MyApp.Methods:Load: the hook returns ControlFlow<NewRock>, which isn't possible for a method that returns MyApp.Load",
+    "MyApp.Methods:Sizes: the hook returns ControlFlow<Vec<u32>>, which isn't possible for a method that returns int[]",
+    "MyApp.Methods:Pass: no `async` method with these parameters has a value in its task, but the methods take (int)",
+    "MyApp.Methods:Rest: no `async` method with these parameters has a value in its task, but the methods take (int)",
+    "MyApp.Methods:Fetch: several `async` methods have this name, so add the types of one, as in `:Name(int)`: (string) or (int)",
+    "MyApp.Methods:Fetch(long): no `async` method with these parameters has a value in its task, but the methods take (string) or (int)",
+    "MyApp.Methods:Relay: the hook takes (i64), but after the method it takes (int) and can only change the result",
+    "MyApp.Box`1:Take: the hook takes (Object), but after the method it takes (T) and can only change the result",
+    "MyApp.Methods:Visit: the hook returns ControlFlow<i32>, which isn't possible for a method that returns MyApp.IEntity",
+    "System.ValueTuple`2<byte, double>: the field Item2 is of the type double, not f32",
+    "System.ValueTuple`2<System.Nullable`1<int>, int>: it takes 16 bytes in C# and 12 in Rust, so put `#[repr(align(8))]` in front of it",
+    "System.Nullable`1: System.Nullable`1 is generic, so add its types, as in `System.Nullable`1<int>`",
+    "System.ValueTuple`2<int, System.Nullable`1>: System.Nullable`1 is generic, so add its types, as in `System.Nullable`1<int>`",
+    "MyApp.Positon: the program has loaded no assembly with the class MyApp.Positon",
+    "MyApp.Position: the field x is of the type double, not f32",
+    "MyApp.Position: there is no field z, or it is static",
+    "MyApp.Big: all fields have to be declared in this order: A, Inner, Flag",
+    "MyApp.Union: it has a layout that Rust can't repeat, so declare it with `class!`",
+    "MyApp.Player: there is no field name, or it is static",
+    "MyApp.Player: there is no field Count, or it is static",
+    "MyApp.Player: the field Tag is of the type T, not Option<Str>",
+    "MyApp.Player: the field Health is of the type double, not f32",
+    "MyApp.Player: the field Level is of the type int, not &mut i32",
+    "MyApp.Player: the field Friend is of the type MyApp.Entity, not Option<Unbound>",
+    "MyApp.Box`1: generic classes aren't possible, so use `Object`",
+    "MyApp.Hit: the field Source is of the type MyApp.Player, not Option<Hidden>",
+    "MyApp.Playr: the program has loaded no assembly with the class MyApp.Playr",
+    "MyApp.IEntity: it is an interface, which has no fields, so use `Object`",
+    "MyApp.Thing`1: generic classes aren't possible, so use `Object`",
+    "MyApp.Player: it is no struct, so declare it with `class!`",
+];
 
 #[test]
 fn lists_every_mistake_and_takes_the_corrected_library() {
@@ -665,71 +760,7 @@ fn lists_every_mistake_and_takes_the_corrected_library() {
             &wait[..]
         };
         assert_eq!(&differing[1..], expected);
-        assert_eq!(
-            others,
-            [
-                "Error: MyApp.Methods.Pick: there is no colon between the class and the method",
-                "MyApp.Nobody:Pick: the program has loaded no assembly with the class MyApp.Nobody",
-                "MyApp.Methods:Drop: the class has no method Drop of its own",
-                "MyApp.Methods:Pick: the hook takes (f32), but the method takes (int) or (long) or (char) or (string)",
-                "MyApp.Player:Greet: the hook takes (Option<Object>), but the method takes (MyApp.Player, MyApp.Player)",
-                "MyApp.Methods:Generic: the hook takes (Object), but the method takes (T)",
-                "MyApp.Methods:Say: the hook fits several overloads: (object) or (string)",
-                "MyApp.Entity:Move: the method has no .NET code to change, like all abstract and native methods",
-                "MyApp.Methods:Wrap: the hook takes (Wrapped), but the method takes (System.ValueTuple`1<T>)",
-                "MyApp.Methods:Spans: the hook takes (usize, i32), but the method takes (System.Span`1<int>, System.Nullable`1<int>)",
-                "MyApp.Methods:Locked: the method has no access to the class MyApp.Locked+Key, so hooks can't put anything there",
-                "MyApp.Methods:Locks: the method has no access to the class MyApp.Locked+Key, so hooks can't put anything there",
-                "MyApp.Methods:Split: the hook takes (NoArguments, i32), but after the method it takes (System.ValueTuple`2<byte, double>, int) and can only change the result",
-                "MyApp.Methods:Split: the hook takes (NestedArguments, i32), but after the method it takes (System.ValueTuple`2<byte, double>, int) and can only change the result",
-                "MyApp.Methods:Text: the hook takes (Option<WrongName>), but the method takes (string)",
-                "MyApp.Methods:Arrays: the hook takes (&[u32], &[u8], &[WrongFields], Object), but the method takes (int[], bool[], MyApp.Position[], string[])",
-                "MyApp.Methods:References: the hook takes (&mut i32, &f64, &WrongFields, &Option<Str>, &u8), but the method takes (ref int, ref double, ref MyApp.Position, ref string, ref MyApp.Color)",
-                "MyApp.Player:Follow: the hook takes (WrongPlayer, Unrelated), but the method takes (MyApp.Player, MyApp.Player)",
-                "MyApp.Methods:Team: the hook takes (&[Option<Unrelated>]), but the method takes (MyApp.Player[])",
-                "MyApp.Methods:Meet: the hook takes (Interface, Generic, Option<Object>), but the method takes (MyApp.Entity, MyApp.IEntity, object)",
-                "MyApp.Player:Greet: the hook takes (NoStruct, Object), but the method takes (MyApp.Player, MyApp.Player)",
-                "MyApp.Methods:Inner: the hook returns Flow, which isn't possible for a method that returns string",
-                "MyApp.Methods:Divide: the hook returns ControlFlow<i64>, which isn't possible for a method that returns int",
-                "MyApp.Methods:Loop: the hook returns ControlFlow<i32>, which isn't possible for a method that returns void",
-                "MyApp.Methods:Strike: the hook returns ControlFlow<Option<WrongHit>>, which isn't possible for a method that returns MyApp.Hit",
-                "MyApp.Methods:NameOf: the hook returns ControlFlow<Option<Unrelated>>, which isn't possible for a method that returns string",
-                "MyApp.Methods:IsRed: the hook returns ControlFlow<String>, which isn't possible for a method that returns bool",
-                "MyApp.Methods:Divide: the hook takes (i64, i32), but after the method it takes (int, int) and can only change the result",
-                "MyApp.Methods:Loop: the hook takes (&mut i32), but after the method it takes (int) and can only change the result",
-                "MyApp.Methods:NameOf: the hook takes (&mut i32, Object), but after the method it takes (string, MyApp.Player) and can only change the result",
-                "MyApp.Methods:Make: MyApp.Player has no constructor that takes (i32), but one that takes (string)",
-                "MyApp.Methods:Make: several constructors of System.Text.StringBuilder fit: (string) or (System.Text.StringBuilder)",
-                "MyApp.Methods:Make: MyApp.Entity is abstract, static, an interface, a delegate or a struct, so `new!` can't make one",
-                "MyApp.Methods:Make: System.Action is abstract, static, an interface, a delegate or a struct, so `new!` can't make one",
-                "MyApp.Methods:Make: the method has no access to the constructor of MyApp.Single",
-                "MyApp.Methods:Make: System.Collections.Generic.List`1 is generic, so add its types, as in `System.Collections.Generic.List`1<int>`",
-                "MyApp.Methods:Make: the program has loaded no assembly with the class MyApp.Nowhere",
-                "MyApp.Methods:Load: the hook returns ControlFlow<NewRock>, which isn't possible for a method that returns MyApp.Load",
-                "MyApp.Methods:Sizes: the hook returns ControlFlow<Vec<u32>>, which isn't possible for a method that returns int[]",
-                "System.ValueTuple`2<byte, double>: the field Item2 is of the type double, not f32",
-                "System.ValueTuple`2<System.Nullable`1<int>, int>: it takes 16 bytes in C# and 12 in Rust, so put `#[repr(align(8))]` in front of it",
-                "System.Nullable`1: System.Nullable`1 is generic, so add its types, as in `System.Nullable`1<int>`",
-                "System.ValueTuple`2<int, System.Nullable`1>: System.Nullable`1 is generic, so add its types, as in `System.Nullable`1<int>`",
-                "MyApp.Positon: the program has loaded no assembly with the class MyApp.Positon",
-                "MyApp.Position: the field x is of the type double, not f32",
-                "MyApp.Position: there is no field z, or it is static",
-                "MyApp.Big: all fields have to be declared in this order: A, Inner, Flag",
-                "MyApp.Union: it has a layout that Rust can't repeat, so declare it with `class!`",
-                "MyApp.Player: there is no field name, or it is static",
-                "MyApp.Player: there is no field Count, or it is static",
-                "MyApp.Player: the field Tag is of the type T, not Option<Str>",
-                "MyApp.Player: the field Health is of the type double, not f32",
-                "MyApp.Player: the field Level is of the type int, not &mut i32",
-                "MyApp.Player: the field Friend is of the type MyApp.Entity, not Option<Unbound>",
-                "MyApp.Box`1: generic classes aren't possible, so use `Object`",
-                "MyApp.Hit: the field Source is of the type MyApp.Player, not Option<Hidden>",
-                "MyApp.Playr: the program has loaded no assembly with the class MyApp.Playr",
-                "MyApp.IEntity: it is an interface, which has no fields, so use `Object`",
-                "MyApp.Thing`1: generic classes aren't possible, so use `Object`",
-                "MyApp.Player: it is no struct, so declare it with `class!`",
-            ]
-        );
+        assert_eq!(others, MISTAKES);
         assert_eq!(app.run("overloads")[1], "long 2");
         // Cargo also writes a new file under the old name.
         fs::remove_file(&file).unwrap();

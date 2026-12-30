@@ -727,6 +727,45 @@ hooks! {
         *number += 1;
     }
 
+    after async "MyApp.Methods:Fetch(string)" => fn after_fetch(text: Str) -> ControlFlow<String> {
+        ControlFlow::Break(format!("<{text}>"))
+    }
+
+    after async "MyApp.Methods:Fetch(string)" => fn after_skipped_fetch(_text: Option<Str>) {
+        println!("hook: never");
+    }
+
+    after async "MyApp.Methods:Relay" => fn after_relay(number: &mut i32) {
+        *number += 100;
+    }
+
+    after async "MyApp.Methods:Relay" => fn after_relay_again(number: i32) {
+        println!("hook: {number}");
+    }
+
+    after async "MyApp.Methods:Pack" => fn after_pack(tag: &mut Tag) {
+        tag.number = MaybeInt { has_value: 0, value: 0 };
+    }
+
+    after async "MyApp.Box`1:Count" => fn after_count(count: &mut i32) {
+        *count *= 10;
+    }
+
+    after async "MyApp.Methods:Visit" => fn after_visit(_visitor: Object) -> ControlFlow<NewList> {
+        static VISITS: AtomicU32 = AtomicU32::new(0);
+        if VISITS.fetch_add(1, Ordering::Relaxed) == 0 {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(NewList { capacity: 1 })
+        }
+    }
+
+    after async "MyApp.Methods:Order" => fn after_order(_load: Option<Object>) -> ControlFlow<NewLabel> {
+        static ORDERS: AtomicU32 = AtomicU32::new(0);
+        let label = "late".repeat(1 - ORDERS.fetch_add(1, Ordering::Relaxed) as usize);
+        ControlFlow::Break(NewLabel { label })
+    }
+
     after "MyApp.Methods:Inner" => fn after_inner(name: Str, number: i32) {
         println!("hook: {name} {number}");
     }

@@ -18,6 +18,7 @@ Everything that runs inside the program belongs here, and nothing here knows how
 | `install.rs` | Checking the hooks and changing the methods |
 | `layout.rs` | Looking up declared classes and structs with their fields |
 | `metadata.rs` | Finding classes, methods and fields by name |
+| `task.rs` | Finding the code behind an `async` method |
 | `body.rs` | Adding calls to the code of a method |
 | `runtime.rs` | Calls into the runtime |
 | `report.rs` | Where problems are described |
@@ -55,6 +56,10 @@ Its order in memory is up to the runtime, and the attach stores the place of eac
 For a new string or array, the hook leaves the address of a copy, and the method makes an object of that length and calls back into Rust to fill it.
 An `after` hook is called before every `ret`.
 The result waits in a new local variable meanwhile, because nothing on the stack has an address, and the method returns what is in there after the hooks.
+The code of an `async` method is in the `MoveNext` of a class that the compiler makes, which an attribute of the method names.
+It hands the value to `SetResult` of its `<>t__builder` field, so an `after async` hook is called right before that.
+The compiler's own handler ends before that place, so the calls get one that gives an exception to `SetException`, or else it would end the program.
+The code of a runtime-async method returns the value itself, so the hook is called before every `ret`.
 The default managed calling convention of that `calli` equals the C calling convention for the types in use, and doesn't tell the garbage collector that it may run.
 So objects can't move while a hook runs, but the collector has to wait for it.
 A struct is handed over by its address, because the rules for passing one in registers are complicated and differ between types.

@@ -23,6 +23,8 @@ const MAX_NAME: usize = 1024;
 const TYPE_DEF: u8 = 0x02;
 const TYPE_REF: u8 = 0x01;
 const TYPE_SPEC: u8 = 0x1b;
+/// The kind of tokens for methods of other modules and of generic classes with their types.
+const MEMBER_REF: u8 = 0x0a;
 /// The flag of the methods that .NET 11 calls runtime-async.
 const RUNTIME_ASYNC: u32 = 0x2000;
 
@@ -120,10 +122,19 @@ pub(crate) struct Method<'a> {
     pub(crate) parameters: Vec<TypeSignature>,
     pub(crate) result: TypeSignature,
     /// The bytes of the result's type in the signature, without modifiers.
-    pub(crate) result_signature: &'a [u8],
+    pub(crate) result_signature: Vec<u8>,
     attributes: u32,
     /// Whether the code returns what is in the task that the method returns.
     pub(crate) is_runtime_async: bool,
+}
+
+/// A method of a generic class with its types, as code mentions it.
+pub(crate) struct Member<'a> {
+    pub(crate) name: String,
+    pub(crate) signature: &'a [u8],
+    pub(crate) class_type: Option<TypeSignature>,
+    /// The bytes of the class with its types.
+    pub(crate) class_signature: &'a [u8],
 }
 
 /// How the objects of a class look in memory, or a struct.
@@ -335,6 +346,14 @@ impl Program {
 }
 
 impl<'a> Argument<'a> {
+    pub(crate) fn new(module: &'a Module, signature: TypeSignature) -> Self {
+        Self {
+            module,
+            signature,
+            types: Vec::new(),
+        }
+    }
+
     pub(crate) fn cs_type<'b>(&'b self, program: &'b Program) -> CsType<'b> {
         CsType::with_types(program, self.module, &self.signature, &self.types)
     }
@@ -391,7 +410,7 @@ impl Module {
         })
     }
 
-    fn find(&self, name: &str) -> Option<Class<'_>> {
+    pub(crate) fn find(&self, name: &str) -> Option<Class<'_>> {
         let mut token = 0;
         for name in name.split('+') {
             let (name, outer) = (to_utf16(name), token);
@@ -450,6 +469,66 @@ impl Module {
 
     /// Returns the class behind a token for a generic one with its types.
     fn generic_class(&self, token: Token) -> Option<Token> {
+        match parse_type(self.type_signature(token)?).ok()? {
+            TypeSignature::GenericInstance { token, .. } => Some(token),
+            _ => None,
+        }
+    }
+
+    /// Returns the method of a generic class behind a token that code uses to call it.
+    pub(crate) fn member(&self, token: Token) -> Option<Member<'_>> {
+        if token.table() != MEMBER_REF {
+            return None;
+        }
+        let (mut class, mut signature, mut len) = (0, ptr::null(), 0);
+        let name = read_name("GetMemberRefProps", |name, name_len| {
+            // SAFETY: The buffer has this length, and there is room for the rest.
+            unsafe {
+                self.import.GetMemberRefProps(
+                    token.as_raw(),
+                    &mut class,
+                    name,
+                    name_len,
+                    ptr::null_mut(),
+                    &mut signature,
+                    &mut len,
+                )
+            }
+        });
+        let name = name.ok()?;
+        let class = Token::from_raw(class);
+        if class.table() != TYPE_SPEC {
+            return None;
+        }
+        let class_signature = self.type_signature(class)?;
+        Some(Member {
+            name,
+            class_type: parse_type(class_signature).ok(),
+            class_signature,
+            // SAFETY: The call has returned a signature with its length, which lives as long as the module.
+            signature: unsafe { slice::from_raw_parts(signature, len as usize) },
+        })
+    }
+
+    /// Returns the text that an attribute of a method starts with.
+    pub(crate) fn attribute_text(&self, method: mdMethodDef, name: &str) -> Option<String> {
+        let (name, mut data, mut len) = (to_utf16(name), ptr::null_mut(), 0);
+        // SAFETY: The name ends with a null, and there is room for the data and its length.
+        let result = unsafe {
+            self.import
+                .GetCustomAttributeByName(method, name.as_ptr(), &mut data, &mut len)
+        };
+        // Without the attribute, the call succeeds and leaves everything as it is.
+        if check("GetCustomAttributeByName", result).is_err() || data.is_null() {
+            return None;
+        }
+        // SAFETY: The call has returned the data with its length, which lives as long as the module.
+        let data = unsafe { slice::from_raw_parts(data.cast::<u8>(), len as usize) };
+        parse_attribute_text(data)
+    }
+
+    /// Returns the bytes of the type behind a token.
+    fn type_signature(&self, token: Token) -> Option<&[u8]> {
         let (mut signature, mut len) = (ptr::null(), 0);
         // SAFETY: There is room for the signature and its length.
         let result = unsafe {
@@ -458,11 +537,7 @@ impl Module {
         };
         check("GetTypeSpecFromToken", result).ok()?;
         // SAFETY: The call has returned a signature with its length, which lives as long as the module.
-        let signature = unsafe { slice::from_raw_parts(signature, len as usize) };
-        match parse_type(signature).ok()? {
-            TypeSignature::GenericInstance { token, .. } => Some(token),
-            _ => None,
-        }
+        Some(unsafe { slice::from_raw_parts(signature, len as usize) })
     }
 
     /// Describes a field, where the hidden one behind a property has its name.
@@ -688,7 +763,7 @@ impl<'a> Class<'a> {
             token,
             parameters,
             result: signature.return_type,
-            result_signature,
+            result_signature: result_signature.to_vec(),
             attributes,
             is_runtime_async: flags & RUNTIME_ASYNC != 0,
         })
@@ -812,7 +887,15 @@ impl<'a> Class<'a> {
         if self.base().ok()?? != "System.Enum" {
             return None;
         }
-        let (import, name) = (&self.module.import, to_utf16("value__"));
+        match self.field_type("value__")? {
+            TypeSignature::Primitive(element) => Some(keyword(element)),
+            _ => None,
+        }
+    }
+
+    /// Returns the type of a field that the class doesn't inherit.
+    pub(crate) fn field_type(self, name: &str) -> Option<TypeSignature> {
+        let (import, name) = (&self.module.import, to_utf16(name));
         let tokens = self
             .module
             .tokens("EnumFieldsWithName", |list, token, count| {
@@ -821,10 +904,8 @@ impl<'a> Class<'a> {
                     import.EnumFieldsWithName(list, self.token, name.as_ptr(), token, 1, count)
                 }
             });
-        match self.module.field_props(*tokens.ok()?.first()?).ok()? {
-            (_, TypeSignature::Primitive(element)) => Some(keyword(element)),
-            _ => None,
-        }
+        let (_, signature) = self.module.field_props(*tokens.ok()?.first()?).ok()?;
+        Some(signature)
     }
 
     /// Makes the program load the class with these types, and returns the ID that it has from then on.
@@ -874,6 +955,29 @@ impl<'a> Method<'a> {
         })?;
         // SAFETY: The call has returned the code with its length, which lives as long as the module.
         Ok(unsafe { slice::from_raw_parts(code, len as usize) })
+    }
+
+    /// Returns the types of its parameters without that of `this`.
+    pub(crate) fn describe_parameters(&self, program: &Program) -> String {
+        let is_static = self.attributes & CorMethodAttr::mdStatic.bits() != 0;
+        let parameters = self.parameters.iter().skip(usize::from(!is_static));
+        let names: Vec<_> = parameters
+            .map(|one| CsType::new(program, self.class.module, one).describe())
+            .collect();
+        names.join(", ")
+    }
+
+    /// Returns the same code as that of a method which takes nothing and returns a value of this type.
+    pub(crate) fn of_value(&self, value: Argument<'a>, program: &Program) -> Result<Self, Error> {
+        Ok(Self {
+            class: self.class,
+            token: self.token,
+            parameters: Vec::new(),
+            result_signature: value.cs_type(program).encode(self.class)?,
+            result: value.signature,
+            attributes: self.attributes,
+            is_runtime_async: false,
+        })
     }
 
     /// Returns whether code of another class can call it, where a protected one counts as private.
@@ -1325,6 +1429,14 @@ fn parse_type(signature: &[u8]) -> Result<TypeSignature, clr_profiler_il::Error>
     }
 }
 
+/// Returns the text that the data of an attribute starts with, behind the two bytes that every one has.
+fn parse_attribute_text(data: &[u8]) -> Option<String> {
+    let data = data.strip_prefix(&[1, 0])?;
+    let (len, start) = uncompress_data(data)?;
+    let text = data.get(start..)?.get(..len as usize)?;
+    String::from_utf8(text.to_vec()).ok()
+}
+
 /// Returns the bytes of the result's type in the signature of a method, without modifiers.
 fn result_type(signature: &[u8]) -> Option<&[u8]> {
     let (kind, mut rest) = signature.split_first()?;
@@ -1402,6 +1514,14 @@ mod tests {
         assert_eq!(result_type(&method), Some(&list[..]));
         assert_eq!(result_type(&[0x20, 0, 0x01]), Some(&[0x01][..]));
         assert_eq!(result_type(&[0x20, 0]), None);
+    }
+
+    #[test]
+    fn reads_the_text_of_an_attribute() {
+        let text = |data: &[u8]| parse_attribute_text(data);
+        assert_eq!(text(&[1, 0, 2, b'A', b'+', 0, 0]).as_deref(), Some("A+"));
+        assert_eq!(text(&[1, 0, 9, b'A']), None);
+        assert_eq!(text(&[]), None);
     }
 
     #[test]

@@ -269,5 +269,14 @@ hooks! {
     "MyApp.Methods:Sizes" => fn other_elements(_number: i32) -> ControlFlow<Vec<u32>> {
         ControlFlow::Break(Vec::new())
     }
+    after async "MyApp.Methods:Pass" => fn not_async(_value: i32) {}
+    after async "MyApp.Methods:Rest" => fn no_task_value(_value: i32) {}
+    after async "MyApp.Methods:Fetch" => fn many_tasks(_text: Str) {}
+    after async "MyApp.Methods:Fetch(long)" => fn no_such_task(_text: Str) {}
+    after async "MyApp.Methods:Relay" => fn wrong_task_value(_number: i64) {}
+    after async "MyApp.Box`1:Take" => fn open_task_value(_value: Object) {}
+    after async "MyApp.Methods:Visit" => fn wrong_new_value(_value: Object) -> ControlFlow<i32> {
+        ControlFlow::Break(1)
+    }
     "MyApp.Methods:Loop" => fn no_mistake(_count: i32) {}
 }

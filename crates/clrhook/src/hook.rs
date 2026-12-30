@@ -18,6 +18,8 @@ pub struct Hook {
     pub parameters: &'static [Parameter],
     /// Whether the function runs when the method returns, and takes the result first.
     pub after: bool,
+    /// Whether it instead runs when the value of the method's task is there, and takes nothing else.
+    pub awaited: bool,
     /// What the function returns, if that can skip the method or replace its result.
     pub skip: Option<Skip>,
 }

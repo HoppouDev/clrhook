@@ -263,6 +263,22 @@ The method calls the constructor after the hook, so its caller gets any exceptio
 
 An `after` hook can't change the arguments, and it doesn't run when the method ends with an exception.
 
+An `async` method returns its task as soon as it has to wait, so its `after` hooks run before the work is done.
+With `after async`, a hook runs when the task gets its value, and takes only that:
+
+```rust
+use clrhook::hooks;
+
+hooks! {
+    after async "MyApp.Shop:GetPrice(string)" => fn on_price(price: &mut i32) {
+        *price /= 2;
+    }
+}
+```
+
+It can change or replace the value like any other result, and an exception from that ends up in the task.
+The types behind the name are those of the method's parameters, and only needed if the class has several `async` methods with that name.
+
 Hooks run on the program's own threads, and the garbage collector waits for them.
 Give slow work to a Rust thread through a channel.
 The program's other threads go on meanwhile, so nothing should change an array or a `ref` that a hook is reading.
@@ -294,8 +310,8 @@ You can then attach the corrected library.
   The method also needs access to the classes of these objects, so none of them can be private to another class.
 - Hooks can make new objects only as a result, and not for an argument or a field of a struct.
   They need a constructor that the method has access to, and can't be delegates or arrays with objects in them.
-- An `async` method returns its task as soon as it has to wait, so an `after` hook runs before the work is done.
-- `after` isn't possible for the runtime-async methods of .NET 11 and for methods with tail calls, which F# makes.
+- `after async` needs a method that is `async` itself and has a value in its task, and not one that passes on the task of another.
+- `after` without `async` isn't possible for the runtime-async methods of .NET 11 and for methods with tail calls, which F# makes.
   Skipping isn't possible for runtime-async methods either.
 - The runtime replaces some of its own methods with special machine code, such as `String.Length`, so their hooks never run.
 - `dotnet watch` keeps assemblies open for changes, and the runtime allows no hooks in them.

@@ -24,7 +24,7 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-clrhook = { path = "../clrhook/crates/clrhook" }
+clrhook = { git = "https://github.com/HoppouDev/clrhook" }
 ```
 
 In it, `hooks!` names C# methods and the Rust functions that run when they start:

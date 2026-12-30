@@ -102,7 +102,7 @@ impl Delegate {
         };
         let code = Method::tiny(end).map_err(metadata::Error::from)?.to_bytes();
         let code = add_calls(&code, &changes).map_err(metadata::Error::from)?;
-        let key = std::ptr::from_ref(self).addr();
+        let key = (std::ptr::from_ref(self).addr(), 0);
         Ok(program.add_method(user.module, key, &signature, &code)?)
     }
 }

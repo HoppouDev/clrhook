@@ -22,6 +22,7 @@ Everything that runs inside the program belongs here, and nothing here knows how
 | `layout.rs` | Looking up declared classes and structs with their fields |
 | `metadata.rs` | Finding classes, methods and fields by name |
 | `task.rs` | Finding the code behind an `async` method |
+| `passed.rs` | Changing the values of tasks that a method only passes on |
 | `body.rs` | Adding calls to the code of a method |
 | `runtime.rs` | Calls into the runtime |
 | `report.rs` | Where problems are described |
@@ -72,6 +73,9 @@ The code of an `async` method is in the `MoveNext` of a class that the compiler 
 It hands the value to `SetResult` of its `<>t__builder` field, so an `after async` hook is called right before that.
 The compiler's own handler ends before that place, so the calls get one that gives an exception to `SetException`, or else it would end the program.
 The code of a runtime-async method returns the value itself, so the hook is called before every `ret`.
+A method that only passes on a task has no code with the value.
+Its module gets three static methods, and each `ret` first calls the one that adds a `ContinueWith` to the task.
+The continuation calls the hooks and returns a finished task with the new value, or the old task if it has none.
 The default managed calling convention of that `calli` equals the C calling convention for the types in use, and doesn't tell the garbage collector that it may run.
 So objects can't move while a hook runs, but the collector has to wait for it.
 A struct is handed over by its address, because the rules for passing one in registers are complicated and differ between types.

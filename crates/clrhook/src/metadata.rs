@@ -11,8 +11,8 @@ use clr_profiler_sys::{
     COR_FIELD_OFFSET, COR_PRF_MODULE_FLAGS, ClassID, CorCallingConvention, CorElementType,
     CorMethodAttr, CorOpenFlags, CorTypeAttr, HCORENUM, HRESULT, ICorProfilerInfo10,
     ICorProfilerModuleEnum, IMetaDataAssemblyEmit, IMetaDataAssemblyImport, IMetaDataEmit,
-    IMetaDataImport, IMetaDataImport2, IUnknown, Interface, ModuleID, Token, ULONG, WCHAR,
-    mdFieldDef, mdMethodDef, mdToken, mdTypeDef,
+    IMetaDataEmit2, IMetaDataImport, IMetaDataImport2, IUnknown, Interface, ModuleID, Token, ULONG,
+    WCHAR, mdFieldDef, mdMethodDef, mdToken, mdTypeDef,
 };
 use thiserror::Error;
 
@@ -87,11 +87,14 @@ pub(crate) enum ClassError {
 pub(crate) struct Program {
     pub(crate) runtime: ICorProfilerInfo10,
     modules: Vec<Module>,
-    /// The methods that modules have got, by the address of what each is for.
-    added: RefCell<BTreeMap<(ModuleID, usize), Token>>,
+    /// The methods that modules have got.
+    added: RefCell<BTreeMap<(ModuleID, Purpose), Token>>,
     /// Whether all hooks are right, so that modules can get methods.
     pub(crate) is_checked: Cell<bool>,
 }
+
+/// What a method is added for: the address of a delegate and 0, or the token of a method and a number.
+pub(crate) type Purpose = (usize, usize);
 
 /// The code and metadata of an assembly.
 pub(crate) struct Module {
@@ -127,6 +130,7 @@ pub(crate) struct Argument<'a> {
 pub(crate) struct Method<'a> {
     pub(crate) class: Class<'a>,
     pub(crate) token: mdMethodDef,
+    name: String,
     pub(crate) parameters: Vec<TypeSignature>,
     pub(crate) result: TypeSignature,
     /// The bytes of the result's type in the signature, without modifiers.
@@ -208,7 +212,7 @@ impl Program {
     pub(crate) fn add_method(
         &self,
         module: &Module,
-        key: usize,
+        key: Purpose,
         signature: &[u8],
         code: &[u8],
     ) -> Result<Token, Error> {
@@ -311,7 +315,21 @@ impl Program {
         if is_open(name) {
             return Err(ClassError::NoTypes(name.to_owned()));
         }
-        let Instance { class, arguments } = self.find_instance(name)?;
+        Ok(self.argument(self.find_instance(name)?)?)
+    }
+
+    /// Returns a generic class with these types.
+    pub(crate) fn generic<'a>(
+        &'a self,
+        name: &str,
+        arguments: Vec<Argument<'a>>,
+    ) -> Result<Argument<'a>, ClassError> {
+        let class = self.find(name)?;
+        Ok(self.argument(Instance { class, arguments })?)
+    }
+
+    fn argument<'a>(&self, instance: Instance<'a>) -> Result<Argument<'a>, CallError> {
+        let Instance { class, arguments } = instance;
         let (value_type, token) = (class.is_struct()?, Token::from_raw(class.token));
         let signature = if arguments.is_empty() {
             TypeSignature::Class { value_type, token }
@@ -761,15 +779,16 @@ impl Module {
         Ok(Token::from_raw(token))
     }
 
-    /// Returns a token for a constructor of the class behind another token.
-    fn constructor(
+    /// Returns a token for a method of the class behind another token.
+    fn member_token(
         &self,
         runtime: &ICorProfilerInfo10,
         class: Token,
+        name: &str,
         signature: &[u8],
     ) -> Result<Token, CallError> {
         let emit: IMetaDataEmit = open_metadata(runtime, self.id, CorOpenFlags::ofWrite)?;
-        let (name, mut token) = (to_utf16(".ctor"), 0);
+        let (name, mut token) = (to_utf16(name), 0);
         let len = signature.len() as ULONG;
         // SAFETY: The name ends with a null, the signature has this length, and there is room for the token.
         check("DefineMemberRef", unsafe {
@@ -810,8 +829,8 @@ impl PartialEq for Module {
 
 impl<'a> Class<'a> {
     /// Returns every overload of a method that the class doesn't inherit.
-    pub(crate) fn methods(self, name: &str) -> Result<Vec<Method<'a>>, Error> {
-        let (import, name) = (&self.module.import, to_utf16(name));
+    pub(crate) fn methods(self, name_text: &str) -> Result<Vec<Method<'a>>, Error> {
+        let (import, name) = (&self.module.import, to_utf16(name_text));
         let tokens = self
             .module
             .tokens("EnumMethodsWithName", |list, token, count| {
@@ -820,7 +839,13 @@ impl<'a> Class<'a> {
                     import.EnumMethodsWithName(list, self.token, name.as_ptr(), token, 1, count)
                 }
             })?;
-        tokens.into_iter().map(|token| self.method(token)).collect()
+        let methods = tokens.into_iter().map(|token| self.method(token));
+        methods
+            .map(|method| {
+                let name = name_text.to_owned();
+                Ok(Method { name, ..method? })
+            })
+            .collect()
     }
 
     fn method(self, token: mdMethodDef) -> Result<Method<'a>, Error> {
@@ -870,6 +895,7 @@ impl<'a> Class<'a> {
         Ok(Method {
             class: self,
             token,
+            name: String::new(),
             parameters,
             result: signature.return_type,
             result_signature: result_signature.to_vec(),
@@ -1080,12 +1106,20 @@ impl<'a> Method<'a> {
     }
 
     /// Returns the same code as that of a method which takes nothing and returns a value of this type.
-    pub(crate) fn of_value(&self, value: Argument<'a>, program: &Program) -> Result<Self, Error> {
+    ///
+    /// The code belongs to the class `user`.
+    pub(crate) fn of_value(
+        &self,
+        value: Argument<'a>,
+        user: Class<'a>,
+        program: &Program,
+    ) -> Result<Self, Error> {
         Ok(Self {
-            class: self.class,
+            class: user,
             token: self.token,
+            name: self.name.clone(),
             parameters: Vec::new(),
-            result_signature: value.cs_type(program).encode(self.class)?,
+            result_signature: value.cs_type(program).encode(user)?,
             result: value.signature,
             attributes: self.attributes,
             is_runtime_async: false,
@@ -1149,6 +1183,48 @@ impl<'a> Method<'a> {
         user: Class<'_>,
         program: &Program,
     ) -> Result<Token, Error> {
+        self.token_with(made, user, program, &[])
+    }
+
+    /// Returns a token for this method of a type in the code of another class, with its own types if it is generic.
+    pub(crate) fn token_with(
+        &self,
+        made: CsType<'_>,
+        user: Class<'_>,
+        program: &Program,
+        types: &[&[u8]],
+    ) -> Result<Token, Error> {
+        let number = |number: usize| {
+            let invalid = || clr_profiler_il::Error::from(ErrorKind::InvalidSignature);
+            compress_data(number as u32).ok_or_else(invalid)
+        };
+        let token = self.token_without(made, user, program, types.len())?;
+        if types.is_empty() {
+            return Ok(token);
+        }
+        let kind = CorCallingConvention::IMAGE_CEE_CS_CALLCONV_GENERICINST.bits();
+        let signature = [&[kind], &number(types.len())?[..], &types.concat()].concat();
+        let module = user.module;
+        let runtime = &program.runtime;
+        let emit: IMetaDataEmit2 = open_metadata(runtime, module.id, CorOpenFlags::ofWrite)?;
+        let (len, mut spec) = (signature.len() as ULONG, 0);
+        // SAFETY: The signature has this length, and there is room for the token.
+        check("DefineMethodSpec", unsafe {
+            emit.DefineMethodSpec(token.as_raw(), signature.as_ptr(), len, &mut spec)
+        })?;
+        // SAFETY: The module is from the runtime, and nothing else changes its metadata meanwhile.
+        check("ApplyMetaData", unsafe { runtime.ApplyMetaData(module.id) })?;
+        Ok(Token::from_raw(spec))
+    }
+
+    /// Returns the same without the types of a method that needs this many.
+    fn token_without(
+        &self,
+        made: CsType<'_>,
+        user: Class<'_>,
+        program: &Program,
+        types: usize,
+    ) -> Result<Token, Error> {
         // This also checks whether the method has access to the class.
         let encoded = made.encode(user)?;
         let is_generic = matches!(made.signature, TypeSignature::GenericInstance { .. });
@@ -1162,15 +1238,25 @@ impl<'a> Method<'a> {
             self.class.token_for(user, program)?
         };
         let invalid = || clr_profiler_il::Error::from(ErrorKind::InvalidSignature);
-        let parameters = &self.parameters[1..];
-        let mut signature = vec![CorCallingConvention::IMAGE_CEE_CS_CALLCONV_HASTHIS.bits()];
-        signature.extend(compress_data(parameters.len() as u32).ok_or_else(invalid)?);
-        signature.push(CorElementType::ELEMENT_TYPE_VOID.0 as u8);
-        for parameter in parameters {
-            // Each `T` stays one, because the class says what it is.
+        let number = |number: usize| compress_data(number as u32).ok_or_else(invalid);
+        let is_static = self.attributes & CorMethodAttr::mdStatic.bits() != 0;
+        let parameters = &self.parameters[usize::from(!is_static)..];
+        let mut signature = vec![0];
+        if !is_static {
+            signature[0] |= CorCallingConvention::IMAGE_CEE_CS_CALLCONV_HASTHIS.bits();
+        }
+        if types > 0 {
+            signature[0] |= CorCallingConvention::IMAGE_CEE_CS_CALLCONV_GENERIC.bits();
+            signature.extend(number(types)?);
+        }
+        signature.extend(number(parameters.len())?);
+        for parameter in [&self.result].into_iter().chain(parameters) {
+            // Each `T` stays one, because the class or the method says what it is.
             signature.extend(CsType::new(program, self.class.module, parameter).encode(user)?);
         }
-        Ok(user.module.constructor(runtime, class, &signature)?)
+        Ok(user
+            .module
+            .member_token(runtime, class, &self.name, &signature)?)
     }
 }
 
@@ -1409,7 +1495,7 @@ impl<'a> CsType<'a> {
     }
 
     /// Returns whether it has a `T` that can stand for several types.
-    fn is_open(self) -> bool {
+    pub(crate) fn is_open(self) -> bool {
         match self.signature {
             TypeSignature::GenericParameter { .. } => true,
             TypeSignature::GenericInstance { arguments, .. } => {

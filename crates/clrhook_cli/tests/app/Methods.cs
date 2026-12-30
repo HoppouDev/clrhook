@@ -448,6 +448,8 @@ class Box<T>(T value)
         return value;
     }
 
+    internal Task<T> Keep() => Task.FromResult(value);
+    internal Task<int> Size() => Task.FromResult(1);
     internal void Open(int times) => Console.WriteLine($"{value} {times}");
     public override string ToString() => $"{value}";
 }

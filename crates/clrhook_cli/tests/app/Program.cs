@@ -334,6 +334,20 @@ static class Program
                     }
                 }
                 break;
+            case "passed tasks":
+                Console.WriteLine($"{Tasks.End(() => Tasks.Pass(5))} {Tasks.End(() => Tasks.Cached(0))} {Tasks.End(() => Tasks.Cached(1))} {Tasks.End(() => Tasks.Cached(2))}");
+                Console.WriteLine($"{Tasks.Cached(1)!.IsCompletedSuccessfully} {Tasks.Direct().IsCompletedSuccessfully}");
+                Console.WriteLine($"{Tasks.End(() => Tasks.Direct().AsTask())}, {Tasks.End(() => Tasks.Later(6).AsTask())}, {Tasks.End(Tasks.Pair)}, {Tasks.End(new Box<string>("").Size)}");
+                for (int kind = 0; kind < 4; kind++)
+                {
+                    Console.WriteLine(Tasks.End(() => Tasks.Fail(kind)));
+                }
+                Console.WriteLine(Tasks.End(Tasks.Visitor));
+                Console.WriteLine(Tasks.Await(5).Result);
+                break;
+            case "many passed tasks":
+                Console.WriteLine(News.CountWrongTasks(async one => await Tasks.Pass(one) == one * 3 + 1 && await Tasks.Later(one) == -one - 1).Result);
+                break;
             case "collections":
                 Methods.Collect();
                 break;

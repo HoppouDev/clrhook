@@ -37,7 +37,10 @@ pub(crate) fn find<'a>(
             return Ok(None);
         };
         let argument = Argument::new(method.class.module, value.clone());
-        return Ok(Some((method.of_value(argument, program)?, None)));
+        return Ok(Some((
+            method.of_value(argument, method.class, program)?,
+            None,
+        )));
     }
     let module = method.class.module;
     let Some(name) = module.attribute_text(method.token, STATE_MACHINE) else {
@@ -93,7 +96,7 @@ pub(crate) fn find<'a>(
         sites,
         set_exception,
     };
-    let method = move_next.of_value(Argument::new(module, value), program)?;
+    let method = move_next.of_value(Argument::new(module, value), move_next.class, program)?;
     Ok(Some((method, Some(completion))))
 }
 

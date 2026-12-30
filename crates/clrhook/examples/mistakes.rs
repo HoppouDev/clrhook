@@ -314,7 +314,8 @@ hooks! {
     "MyApp.Methods:Sizes" => fn other_elements(_number: i32) -> ControlFlow<Vec<u32>> {
         ControlFlow::Break(Vec::new())
     }
-    after async "MyApp.Methods:Pass" => fn not_async(_value: i32) {}
+    after async "MyApp.Tasks:Pass" => fn wrong_value(_value: i64) {}
+    after async "MyApp.Box`1:Keep" => fn open_task(_value: Any<Object>) {}
     after async "MyApp.Methods:Rest" => fn no_task_value(_value: i32) {}
     after async "MyApp.Methods:Fetch" => fn many_tasks(_text: Str) {}
     after async "MyApp.Methods:Fetch(long)" => fn no_such_task(_text: Str) {}

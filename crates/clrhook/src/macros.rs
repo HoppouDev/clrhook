@@ -41,7 +41,7 @@
 /// }
 /// ```
 ///
-/// With `after async`, the function runs when the task of an `async` method gets its value, and takes only that:
+/// With `after async`, the function runs when the task that a method returns gets its value, and takes only that:
 ///
 /// ```
 /// clrhook::hooks! {
@@ -51,7 +51,7 @@
 /// }
 /// ```
 ///
-/// If the class has several `async` methods with this name, the types of one's parameters follow it, as in `MyApp.Shop:GetPrice(string, int)`.
+/// If the class has several methods with tasks and this name, the types of one's parameters follow it, as in `MyApp.Shop:GetPrice(string, int)`.
 ///
 /// A nested class is written as `MyApp.Player+Stats` and a constructor as `MyApp.Player:.ctor`.
 /// Where several assemblies have the class, one of them goes in front, such as `MyApp!MyApp.Player:TakeDamage`.

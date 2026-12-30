@@ -760,6 +760,49 @@ fn keeps_panics_of_delegates_away_from_the_program() {
 }
 
 #[test]
+fn changes_the_values_of_passed_on_tasks() {
+    check_change(
+        "passed tasks",
+        &[
+            "5 RanToCompletion null ready RanToCompletion  RanToCompletion",
+            "True True",
+            "direct 0  [] (, ) Red False 0 <> RanToCompletion, 6 RanToCompletion, (1, one) RanToCompletion, 1 RanToCompletion",
+            "FormatException",
+            "TaskCanceledException",
+            "FormatException",
+            "ArgumentException",
+            "a rock RanToCompletion",
+            "5 5 ready 1 1",
+        ],
+        &[
+            "hook: cached Some(\"very ready\")",
+            "hook: cached None",
+            "16 RanToCompletion null very ready RanToCompletion  RanToCompletion",
+            "hook: cached Some(\"very ready\")",
+            "True True",
+            "late 0  [] (, ) Red False 0 <> RanToCompletion, -7 RanToCompletion, (2, one) RanToCompletion, 2 RanToCompletion",
+            "FormatException",
+            "TaskCanceledException",
+            "FormatException",
+            "ArgumentException",
+            "InvalidCastException",
+            "hook: cached Some(\"very ready\")",
+            "16 -6 very ready 2 2",
+        ],
+    );
+}
+
+#[test]
+fn changes_passed_on_tasks_while_garbage_is_collected() {
+    let hooks = library("hooks");
+    on_every_runtime(|_, mut app| {
+        // It can't run before the attach, because .NET 11 doesn't find callers with the method inlined.
+        app.attach(&hooks).unwrap();
+        assert_eq!(app.run("many passed tasks"), ["0"]);
+    });
+}
+
+#[test]
 fn changes_results_that_are_generic_structs() {
     check_change(
         "generic structs",
@@ -909,10 +952,11 @@ const MISTAKES: &[&str] = &[
     "MyApp.Methods:Place: the field x of MyApp.Position is of the type double, not String",
     "MyApp.Methods:Load: the hook returns ControlFlow<NewRock>, which isn't possible for a method that returns MyApp.Load",
     "MyApp.Methods:Sizes: the hook returns ControlFlow<Vec<u32>>, which isn't possible for a method that returns int[]",
-    "MyApp.Methods:Pass: no `async` method with these parameters has a value in its task, but the methods take (int)",
-    "MyApp.Methods:Rest: no `async` method with these parameters has a value in its task, but the methods take (int)",
-    "MyApp.Methods:Fetch: several `async` methods have this name, so add the types of one, as in `:Name(int)`: (string) or (int)",
-    "MyApp.Methods:Fetch(long): no `async` method with these parameters has a value in its task, but the methods take (string) or (int)",
+    "MyApp.Tasks:Pass: the hook takes (i64), but after the method it takes (int) and can only change the result",
+    "MyApp.Box`1:Keep: the value of the task has a `T` in its type, so the method has to be `async` itself",
+    "MyApp.Methods:Rest: no method with these parameters returns a task with a value, but the methods take (int)",
+    "MyApp.Methods:Fetch: several methods with tasks have this name, so add the types of one, as in `:Name(int)`: (string) or (int)",
+    "MyApp.Methods:Fetch(long): no method with these parameters returns a task with a value, but the methods take (string) or (int)",
     "MyApp.Methods:Relay: the hook takes (i64), but after the method it takes (int) and can only change the result",
     "MyApp.Box`1:Take: the hook takes (Object), but after the method it takes (T) and can only change the result",
     "MyApp.Methods:Visit: the hook returns ControlFlow<i32>, which isn't possible for a method that returns MyApp.IEntity",

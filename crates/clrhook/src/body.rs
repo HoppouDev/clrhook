@@ -42,6 +42,8 @@ pub(crate) struct Changes {
     pub(crate) after: Vec<Call>,
     /// The variable for the result meanwhile, unless there is none.
     pub(crate) result: Option<u16>,
+    /// The method that takes the task which this one would return, and returns another.
+    pub(crate) passed: Option<Token>,
     /// The calls before the method hands a value over to a task.
     pub(crate) awaited: Option<Awaited>,
 }
@@ -72,17 +74,26 @@ pub(crate) fn add_calls(body: &[u8], changes: &Changes) -> Result<Vec<u8>, Error
     }
     let instructions = Method::parse(body)?.instructions;
     let old: Vec<_> = editor.labels().collect();
+    let passed = changes.passed.map(Instruction::call);
+    let returns = || {
+        let pairs = old.iter().zip(&instructions);
+        pairs.filter(|(_, one)| one.opcode == Opcode::RET)
+    };
     if !changes.after.is_empty() {
         let result = changes.result;
         let store = result.map_or_else(Instruction::nop, Instruction::stloc);
         let load = result.map(Instruction::ldloc);
-        let end = load.into_iter().chain([Instruction::ret()]);
-        let pairs = old.iter().zip(&instructions);
-        for (label, _) in pairs.filter(|(_, one)| one.opcode == Opcode::RET) {
+        let end = load.into_iter().chain(passed).chain([Instruction::ret()]);
+        for (label, _) in returns() {
             // Jumps to the old `ret` lead to what replaces it.
             editor.replace(*label, store.clone())?;
             editor.insert_after(*label, end.clone())?;
             insert(&mut editor, &changes.after, Some(*label), None)?;
+        }
+    } else if let Some(passed) = passed {
+        for (label, _) in returns() {
+            editor.replace(*label, passed.clone())?;
+            editor.insert_after(*label, [Instruction::ret()])?;
         }
     }
     let mut guards = Vec::new();

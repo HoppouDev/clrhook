@@ -343,7 +343,8 @@ hooks! {
 An `after` hook can't change the arguments, and it doesn't run when the method ends with an exception.
 
 An `async` method returns its task as soon as it has to wait, so its `after` hooks run before the work is done.
-With `after async`, a hook runs when the task gets its value, and takes only that:
+With `after async`, a hook runs when the task gets its value, and takes only that.
+The method can also be one that isn't `async` and only returns the `Task<T>` or `ValueTask<T>` of another:
 
 ```rust
 use clrhook::hooks;
@@ -356,7 +357,8 @@ hooks! {
 ```
 
 It can change or replace the value like any other result, and an exception from that ends up in the task.
-The types behind the name are those of the method's parameters, and only needed if the class has several `async` methods with that name.
+The types behind the name are those of the method's parameters, and only needed if the class has several such methods with that name.
+Without them, an `async` method comes before one that passes on a task.
 
 Hooks run on the program's own threads, and the garbage collector waits for them.
 Give slow work to a Rust thread through a channel.
@@ -389,7 +391,10 @@ You can then attach the corrected library.
   The method also needs access to the classes of these objects, so none of them can be private to another class.
 - New objects need a constructor that the method has access to.
 - All delegates of a `delegate!` type share one function, which can't have a state of its own apart from a `static`.
-- `after async` needs a method that is `async` itself and has a value in its task, and not one that passes on the task of another.
+- `after async` needs a task with a value.
+  If the method only passes it on, the type of the value can't contain a `T`, and callers get another task than the one that was passed on.
+- On .NET 11, runtime-async code that was optimized before the attach can have a small method inlined that returns a task.
+  The runtime doesn't recompile such callers, so their calls miss the hooks of that method.
 - `after` without `async` isn't possible for the runtime-async methods of .NET 11 and for methods with tail calls, which F# makes.
   Skipping isn't possible for runtime-async methods either.
 - The runtime replaces some of its own methods with special machine code, such as `String.Length`, so their hooks never run.

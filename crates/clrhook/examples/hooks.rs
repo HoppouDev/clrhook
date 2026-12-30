@@ -1152,6 +1152,52 @@ hooks! {
         println!("hook: never");
     }
 
+    "MyApp.Tasks:Pass" => fn on_pass(number: &mut i32) {
+        *number *= 3;
+    }
+
+    after "MyApp.Tasks:Pass" => fn after_pass(task: Object, _number: i32) {
+        let _ = task;
+    }
+
+    after async "MyApp.Tasks:Pass" => fn after_passed(number: &mut i32) {
+        *number += 1;
+    }
+
+    after async "MyApp.Tasks:Cached" => fn after_cached(text: Slot<Option<Str>, String>) {
+        if let Some(old) = text.get() {
+            text.set(format!("very {old}"));
+        }
+    }
+
+    after async "MyApp.Tasks:Cached" => fn after_cached_again(text: Option<Str>) {
+        println!("hook: cached {text:?}");
+    }
+
+    after async "MyApp.Tasks:Direct" => fn after_direct(_load: Load) -> ControlFlow<NewLabel> {
+        ControlFlow::Break(NewLabel { label: "late".to_owned() })
+    }
+
+    after async "MyApp.Tasks:Later" => fn after_later_number(number: i32) -> ControlFlow<i32> {
+        ControlFlow::Break(-number - 1)
+    }
+
+    after async "MyApp.Tasks:Pair" => fn after_pair_task(tag: &mut Tag) {
+        tag.number.value += 1;
+    }
+
+    after async "MyApp.Tasks:Fail" => fn after_fail(_number: i32) {
+        println!("hook: never");
+    }
+
+    after async "MyApp.Tasks:Visitor" => fn after_visitor(_visitor: Object) -> ControlFlow<NewList> {
+        ControlFlow::Break(NewList { capacity: 1 })
+    }
+
+    after async "MyApp.Box`1:Size" => fn after_size(size: &mut i32) {
+        *size += 1;
+    }
+
     after async "MyApp.Methods:Relay" => fn after_relay(number: &mut i32) {
         *number += 100;
     }

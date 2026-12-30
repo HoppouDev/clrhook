@@ -17,6 +17,7 @@ mod macros;
 mod make;
 mod metadata;
 mod object;
+mod passed;
 mod report;
 mod runtime;
 mod slot;

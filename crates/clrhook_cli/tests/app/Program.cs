@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -183,6 +184,27 @@ static class Program
                 }
                 Console.WriteLine(News.CountWrong(one => News.Greet(amy, $"{one}") == $"Amy greets the great {one}"));
                 Console.WriteLine(News.CountWrongTasks(async one => (await News.Send($"{one}", one))?.ToString() == $"new <{one}> {one + 1} 0  [] (, ) Red False 0 <>").Result);
+                break;
+            case "new arrays":
+                Player nan = new("Ann"), pat = new("Bob");
+                Console.WriteLine($"{News.Names(0)?.Length} {string.Join(' ', News.Names(3) ?? [])}, {News.Table(3).Length} {string.Join('|', News.Table(3).Select(row => string.Join(' ', row)))}, {string.Join('|', News.Triangle(3).Select(row => string.Join(' ', row)))}");
+                Console.WriteLine($"{string.Join(' ', News.Flags())} {string.Join(' ', News.Scores("Cid"))} {string.Join<Player?>(' ', News.Crew(nan, pat))} {News.Crew(nan, null).Length}");
+                Console.WriteLine($"{string.Join<Load?>(' ', News.Loads(2))} {News.Join(["a", "b"], nan)}");
+                foreach (Action wrong in new Action[] { () => News.Loads(5), () => News.Entities(nan), () => News.Entities("text") })
+                {
+                    try
+                    {
+                        wrong();
+                        Console.WriteLine("accepted");
+                    }
+                    catch (Exception error)
+                    {
+                        Console.WriteLine(error.GetType().Name);
+                    }
+                }
+                Console.WriteLine(News.CountWrong(one => string.Join(' ', News.Names(one % 9) ?? ["none"]) == string.Join(' ', Enumerable.Range(0, one % 9).Select(name => $"name {name}"))));
+                Console.WriteLine(News.CountWrong(one => string.Join(' ', News.Swap($"{one}", $"{one + 1}")) == $"{one + 1} {one}"));
+                Console.WriteLine(News.CountWrong(one => string.Join(' ', News.Scores($"{one}")) == $"({one}, 1) (, 2) ({one}, 3)"));
                 break;
             case "generic structs":
                 Console.WriteLine($"{Methods.Half((int?)8)?.ToString() ?? "null"} {Methods.Half(null)?.ToString() ?? "null"} {Methods.Split(0)} {Methods.Split(3)} {Methods.Enter(("Ida", 5))}");

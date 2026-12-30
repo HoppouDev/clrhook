@@ -233,7 +233,9 @@ hooks! {
 }
 ```
 
-`ControlFlow<Vec<i32>>` makes a new array in the same way, for all numbers and for structs without objects in them.
+`ControlFlow<Vec<i32>>` makes a new array in the same way.
+Its elements can be numbers, structs, or anything new such as `Vec<String>`.
+For objects that the hook has, it's an array of a fixed size instead, such as `ControlFlow<[Option<Player>; 2]>`, because the garbage collector doesn't look for them in a `Vec`.
 
 For any other new object, `new!` declares what a constructor of its class takes, in the same order but with any names:
 
@@ -346,7 +348,7 @@ You can then attach the corrected library.
 - Fields can only be read, and only if they aren't static and their class isn't generic.
 - Structs with objects in them can only be changed as an argument or result, and not behind a `ref`.
   The method also needs access to the classes of these objects, so none of them can be private to another class.
-- New objects need a constructor that the method has access to, and can't be delegates or arrays with objects in them.
+- New objects need a constructor that the method has access to, and can't be delegates.
 - `after async` needs a method that is `async` itself and has a value in its task, and not one that passes on the task of another.
 - `after` without `async` isn't possible for the runtime-async methods of .NET 11 and for methods with tail calls, which F# makes.
   Skipping isn't possible for runtime-async methods either.

@@ -121,6 +121,10 @@ pub unsafe trait Type {
     note = "a `bool` in memory is a `u8`, because C# doesn't promise that it is 0 or 1"
 )]
 pub unsafe trait Element: Type {
+    /// Whether it has no objects in it, so that it can be copied without the garbage collector.
+    #[doc(hidden)]
+    const PLAIN: bool = false;
+
     /// Returns whether it looks the same as a C# type.
     #[doc(hidden)]
     fn fits(cs_type: CsType<'_>) -> bool;
@@ -177,6 +181,8 @@ macro_rules! numbers {
 
         // SAFETY: The C# types have the same size, and every value is valid.
         unsafe impl Element for $number {
+            const PLAIN: bool = true;
+
             fn fits(cs_type: CsType<'_>) -> bool {
                 matches!(cs_type.keyword(), Some($($keyword)|+ $(| $stored)?))
             }

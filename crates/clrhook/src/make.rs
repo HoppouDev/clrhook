@@ -5,17 +5,19 @@
 use std::ops::ControlFlow;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::vec;
 
-use clr_profiler_il::{Instruction, TypeSignature, compress_token};
+use clr_profiler_il::{Instruction, Opcode, TypeSignature, compress_token};
 use clr_profiler_sys::{ClassID, CorElementType, Token};
 use thiserror::Error;
 
+use crate::body::branch;
 use crate::hook::{Flow, Outcome};
 use crate::layout::Layouts;
 use crate::metadata::{self, Argument, Class, ClassError, CsType, Field, Method, Program};
 use crate::object::{ARRAY_ELEMENTS, OBJECT, Reference, STRING_TEXT};
 use crate::runtime::CallError;
-use crate::types::{Changeable, Element, Type, Value};
+use crate::types::{Changeable, Element, Type};
 
 /// The signature of `void Fill(object, nint)`.
 const FILL: &[u8] = &[
@@ -23,6 +25,14 @@ const FILL: &[u8] = &[
     2,
     CorElementType::ELEMENT_TYPE_VOID.0 as u8,
     CorElementType::ELEMENT_TYPE_OBJECT.0 as u8,
+    CorElementType::ELEMENT_TYPE_I.0 as u8,
+];
+/// The signature of `int Next(nint, nint)`.
+const NEXT: &[u8] = &[
+    0,
+    2,
+    CorElementType::ELEMENT_TYPE_I4.0 as u8,
+    CorElementType::ELEMENT_TYPE_I.0 as u8,
     CorElementType::ELEMENT_TYPE_I.0 as u8,
 ];
 /// The struct that holds several values for a constructor, each pair in one of them.
@@ -43,6 +53,10 @@ pub enum Kind {
     Text(Fill),
     /// The method makes an array, which the given function fills.
     Array(Fill),
+    /// The method makes an array and then each element, as long as the given function has one.
+    List(&'static List),
+    /// It is there already as elements of an array, which the method makes for them.
+    Row(&'static Row),
     /// The method calls a constructor.
     New(&'static Constructor),
 }
@@ -50,6 +64,25 @@ pub enum Kind {
 /// A function that fills an object with what a [`Buffer`] at an address has, and frees that.
 #[expect(unreachable_pub, reason = "`Kind` is public for the macros")]
 pub type Fill = unsafe extern "C" fn(NonNull<()>, *mut ());
+
+/// Elements that the method makes one after another.
+#[derive(Debug)]
+pub struct List {
+    kind: Kind,
+    /// Leaves what the next element of the [`Queue`] at the first address needs at the second one.
+    ///
+    /// It returns 0 and frees the queue if there is none.
+    next: unsafe extern "C" fn(*mut (), *mut ()) -> i32,
+}
+
+/// Elements that are all in the local variable.
+#[derive(Debug)]
+pub struct Row {
+    kind: Kind,
+    count: usize,
+    /// The size of one element.
+    size: usize,
+}
 
 /// A class with one of its constructors or a struct, as `new!` declares it.
 #[derive(Debug)]
@@ -146,11 +179,15 @@ pub(crate) struct Variable {
 #[diagnostic::on_unimplemented(
     message = "a hook can't make a C# value of `{Self}`",
     note = "it can return numbers, `bool`, types from `value!`, objects as an `Option` such as `Option<Str>`, and types from `new!`",
-    note = "`String` makes a new string, and `Vec` a new array of numbers or plain structs"
+    note = "`String` makes a new string, and `Vec` a new array of anything that can be made without an object from the program",
+    note = "for an array with such objects, there is `[T; LEN]`, as in `[Option<Str>; 2]`"
 )]
 pub unsafe trait Made: Sized {
     #[doc(hidden)]
     const KIND: Kind;
+    /// Whether it is there already and has no objects in it.
+    #[doc(hidden)]
+    const PLAIN: bool = false;
 
     /// Returns whether it can become a value of this type.
     #[doc(hidden)]
@@ -183,7 +220,7 @@ struct Buffer<T> {
     elements: Vec<T>,
 }
 
-impl<T: Copy> Buffer<T> {
+impl<T> Buffer<T> {
     /// Returns the address of the elements, which the program frees with `fill`.
     ///
     /// # Panics
@@ -198,7 +235,8 @@ impl<T: Copy> Buffer<T> {
     ///
     /// # Safety
     ///
-    /// The object must have room for the elements, and `buffer` must be from `leak` and not be used again.
+    /// The object must have room for the elements, which must be plain data.
+    /// `buffer` must be from `leak` and not be used again.
     unsafe extern "C" fn fill<const OFFSET: usize>(object: NonNull<()>, buffer: *mut ()) {
         // SAFETY: The caller guarantees a buffer from `leak`.
         let buffer = unsafe { Box::from_raw(buffer.cast::<Self>()) };
@@ -212,9 +250,57 @@ impl<T: Copy> Buffer<T> {
     }
 }
 
+/// Elements for a new array that the method has to make.
+#[repr(C)]
+struct Queue<T> {
+    /// Both come first, because the method reads them.
+    len: i32,
+    /// The index of the element that `next` has left last.
+    index: i32,
+    elements: vec::IntoIter<T>,
+}
+
+impl<T: Made> Queue<T> {
+    /// Returns the address of a queue, which `next` frees at its end.
+    ///
+    /// The program never gets the memory back if an exception keeps the method from getting there.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there are more elements than an array can have.
+    fn leak(elements: Vec<T>) -> *mut Self {
+        Box::into_raw(Box::new(Self {
+            len: i32::try_from(elements.len()).expect("the elements should fit into an array"),
+            index: -1,
+            elements: elements.into_iter(),
+        }))
+    }
+
+    /// Leaves what the method needs for the next element at `place`, or returns 0 and frees the queue.
+    ///
+    /// # Safety
+    ///
+    /// `queue` must be from `leak` and not be used again after 0, and `place` must be in a variable for an element.
+    unsafe extern "C" fn next(queue: *mut (), place: *mut ()) -> i32 {
+        let queue = queue.cast::<Self>();
+        // SAFETY: The caller guarantees the queue, which nothing else uses.
+        let current = unsafe { &mut *queue };
+        if let Some(element) = current.elements.next() {
+            current.index += 1;
+            // SAFETY: The caller guarantees the place.
+            unsafe { element.write(place) };
+            return 1;
+        }
+        // SAFETY: It is from `leak`, and the caller won't use it again.
+        drop(unsafe { Box::from_raw(queue) });
+        0
+    }
+}
+
 // SAFETY: The method loads the value with its C# type, which looks the same.
 unsafe impl<T: Changeable> Made for T {
     const KIND: Kind = Kind::Value;
+    const PLAIN: bool = <T as Element>::PLAIN;
 
     fn matches(cs_type: CsType<'_>) -> bool {
         <T as Type>::matches(cs_type)
@@ -282,9 +368,16 @@ unsafe impl Made for String {
     }
 }
 
-// SAFETY: The method makes an array of the same length, whose elements look the same.
-unsafe impl<T: Value> Made for Vec<T> {
-    const KIND: Kind = Kind::Array(Buffer::<T>::fill::<ARRAY_ELEMENTS>);
+// SAFETY: The method makes an array of the same length, and either copies the elements or makes them as well.
+unsafe impl<T: Made + 'static> Made for Vec<T> {
+    const KIND: Kind = if T::PLAIN {
+        Kind::Array(Buffer::<T>::fill::<ARRAY_ELEMENTS>)
+    } else {
+        Kind::List(&List {
+            kind: T::KIND,
+            next: Queue::<T>::next,
+        })
+    };
 
     fn matches(cs_type: CsType<'_>) -> bool {
         cs_type.element().is_some_and(T::fits)
@@ -295,12 +388,45 @@ unsafe impl<T: Value> Made for Vec<T> {
     }
 
     unsafe fn write(self, place: *mut ()) {
-        // SAFETY: The caller guarantees room for an address.
-        unsafe {
-            place
-                .cast::<*mut Buffer<T>>()
-                .write_unaligned(Buffer::leak(self));
+        let elements = if T::PLAIN {
+            Buffer::leak(self).cast()
+        } else {
+            Queue::leak(self).cast()
         };
+        // SAFETY: The caller guarantees room for an address.
+        unsafe { place.cast::<*mut ()>().write_unaligned(elements) };
+    }
+}
+
+// SAFETY: The method makes an array of the same length, whose elements look the same.
+unsafe impl<T: Made + Element + Copy, const LEN: usize> Made for [T; LEN] {
+    const KIND: Kind = if <T as Element>::PLAIN || LEN == 0 {
+        Kind::Array(Buffer::<T>::fill::<ARRAY_ELEMENTS>)
+    } else {
+        Kind::Row(&Row {
+            kind: T::KIND,
+            count: LEN,
+            size: size_of::<T>(),
+        })
+    };
+
+    fn matches(cs_type: CsType<'_>) -> bool {
+        cs_type.element().is_some_and(<T as Made>::fits)
+    }
+
+    fn prepare(layouts: &mut Layouts<'_>) {
+        <T as Made>::prepare(layouts);
+    }
+
+    unsafe fn write(self, place: *mut ()) {
+        if matches!(Self::KIND, Kind::Row(_)) {
+            // SAFETY: The caller guarantees room for all elements.
+            unsafe { place.cast::<Self>().write_unaligned(self) };
+        } else {
+            let buffer = Buffer::leak(self.to_vec());
+            // SAFETY: The caller guarantees room for an address.
+            unsafe { place.cast::<*mut Buffer<T>>().write_unaligned(buffer) };
+        }
     }
 }
 
@@ -596,6 +722,8 @@ impl Kind {
             // The JIT would trust a more precise type and leave out the check of what a hook puts there.
             Self::Object => Variable::known(OBJECT[0], "object", program),
             Self::New(constructor) => constructor.variable(user, program),
+            Self::List(list) => Ok(list.variable(cs_type, user, program)?.0),
+            Self::Row(row) => row.variable(cs_type, user, program),
             _ => Variable::address(program),
         }
     }
@@ -649,6 +777,8 @@ impl Kind {
                 code.push(Instruction::newarr(class(element)?));
                 code.extend(call_fill(fill, address, user, program)?);
             }
+            Self::List(list) => code.extend(list.make(address, cs_type, user, program)?),
+            Self::Row(row) => code.extend(row.make(address, cs_type, user, program)?),
             Self::New(constructor) => {
                 code.extend(constructor.make(address, user, program)?);
                 if cs_type.is_object() {
@@ -677,6 +807,117 @@ pub(crate) fn slot(user: Class<'_>, program: &Program) -> Result<Vec<u8>, MakeEr
         return Err(metadata::Error::Classes.into());
     }
     Ok(pair.signature)
+}
+
+impl List {
+    /// Returns the variable, which starts with the address of the queue, and the place for an element in it.
+    fn variable(
+        &self,
+        cs_type: CsType<'_>,
+        user: Class<'_>,
+        program: &Program,
+    ) -> Result<(Variable, usize), MakeError> {
+        let element = cs_type.element().ok_or(metadata::Error::Classes)?;
+        let element = self.kind.variable(element, user, program)?;
+        let address = Variable::address(program)?;
+        // The runtime puts objects first but structs last, so the element becomes part of one.
+        let (element, inner, _) = element.pair(&address, user, program)?;
+        let (all, queue, outer) = address.pair(&element, user, program)?;
+        if queue != 0 {
+            return Err(metadata::Error::Classes.into());
+        }
+        Ok((all, outer + inner))
+    }
+
+    /// Returns a loop that makes the array.
+    fn make(
+        &self,
+        address: &[Instruction],
+        cs_type: CsType<'_>,
+        user: Class<'_>,
+        program: &Program,
+    ) -> Result<Vec<Instruction>, MakeError> {
+        let (_, place) = self.variable(cs_type, user, program)?;
+        let element = cs_type.element().ok_or(metadata::Error::Classes)?;
+        let element_token = token(element, user, program)?;
+        let place = [Instruction::ldc_i4(place as i32), Instruction::add()];
+        let place = [address, &place].concat();
+        let queue = [address, &[Instruction::ldind_i()]].concat();
+        let mut one = vec![Instruction::dup()];
+        one.extend_from_slice(&queue);
+        one.extend([
+            Instruction::ldc_i4(size_of::<i32>() as i32),
+            Instruction::add(),
+            Instruction::ldind_i4(),
+        ]);
+        one.extend(self.kind.make(&place, element, user, program)?);
+        one.push(Instruction::stelem(element_token));
+        let mut all = queue.clone();
+        all.extend([Instruction::ldind_i4(), Instruction::newarr(element_token)]);
+        let start = all.len();
+        all.extend(queue);
+        all.extend(place);
+        all.extend([
+            Instruction::conv_u(),
+            Instruction::ldc_i8(self.next as *const () as i64),
+            Instruction::conv_i(),
+            Instruction::calli(user.module.signature_token(&program.runtime, NEXT)?),
+            branch(Opcode::BRFALSE, one.len() as i32 + 2),
+        ]);
+        all.extend(one);
+        all.push(branch(Opcode::BR, start as i32 - all.len() as i32));
+        Ok(all)
+    }
+}
+
+impl Row {
+    /// Returns a variable that has the elements one after another, with room for up to twice as many.
+    fn variable(
+        &self,
+        cs_type: CsType<'_>,
+        user: Class<'_>,
+        program: &Program,
+    ) -> Result<Variable, MakeError> {
+        let element = cs_type.element().ok_or(metadata::Error::Classes)?;
+        let mut all = self.kind.variable(element, user, program)?;
+        let mut count = 1;
+        while count < self.count {
+            let (pair, first, second) = all.clone().pair(&all, user, program)?;
+            if [first, second] != [0, count * self.size] {
+                return Err(metadata::Error::Classes.into());
+            }
+            all = pair;
+            count *= 2;
+        }
+        Ok(all)
+    }
+
+    /// Returns what makes the array and puts each element there.
+    fn make(
+        &self,
+        address: &[Instruction],
+        cs_type: CsType<'_>,
+        user: Class<'_>,
+        program: &Program,
+    ) -> Result<Vec<Instruction>, MakeError> {
+        let element = cs_type.element().ok_or(metadata::Error::Classes)?;
+        let element_token = token(element, user, program)?;
+        let mut code = vec![
+            Instruction::ldc_i4(self.count as i32),
+            Instruction::newarr(element_token),
+        ];
+        for index in 0..self.count {
+            let place = [
+                Instruction::ldc_i4((index * self.size) as i32),
+                Instruction::add(),
+            ];
+            let place = [address, &place].concat();
+            code.extend([Instruction::dup(), Instruction::ldc_i4(index as i32)]);
+            code.extend(self.kind.make(&place, element, user, program)?);
+            code.push(Instruction::stelem(element_token));
+        }
+        Ok(code)
+    }
 }
 
 /// The parameters of the constructor that makes a string of one character.

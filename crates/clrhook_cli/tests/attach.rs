@@ -605,6 +605,38 @@ fn replaces_arguments_and_results_with_new_objects() {
 }
 
 #[test]
+fn makes_arrays_with_objects_in_them() {
+    check_change(
+        "new arrays",
+        &[
+            " , 0 , ",
+            "  Ann Bob 2",
+            " Ann: a b",
+            "accepted",
+            "accepted",
+            "accepted",
+            "20000",
+            "20000",
+            "20000",
+        ],
+        &[
+            "hook: a new player",
+            "hook: a new player",
+            "0 name 0 name 1 name 2, 3 |1|2 2, 0|0 1|0 1 2",
+            "True False True (Cid, 1) (, 2) (Cid, 3) Bob  Ann 2",
+            "hook: a new player",
+            "xxx 0  [] (, ) Red False 0 <> xx 0  [] (, ) Red False 0 <> Dan: a b a b",
+            "ArgumentException",
+            "accepted",
+            "InvalidCastException",
+            "0",
+            "0",
+            "0",
+        ],
+    );
+}
+
+#[test]
 fn changes_results_that_are_generic_structs() {
     check_change(
         "generic structs",
@@ -765,6 +797,8 @@ const MISTAKES: &[&str] = &[
     "MyApp.News:Greet: the hook takes (Slot<Object, NewRock>, Str), but the method takes (MyApp.Player, string)",
     "MyApp.News:Greet: MyApp.Player has no constructor that takes (i32), but one that takes (string)",
     "MyApp.News:Greet: the hook takes (Str, Object, Slot<Str, String>), but after the method it takes (string, MyApp.Player, string) and can only change the result",
+    "MyApp.News:Names: the hook returns ControlFlow<Vec<Vec<i32>>>, which isn't possible for a method that returns string[]",
+    "MyApp.News:Entities: the hook returns ControlFlow<[Option<Str>; 1]>, which isn't possible for a method that returns MyApp.IEntity[]",
     "System.ValueTuple`2<byte, double>: the field Item2 is of the type double, not f32",
     "System.ValueTuple`2<System.Nullable`1<int>, int>: it takes 16 bytes in C# and 12 in Rust, so put `#[repr(align(8))]` in front of it",
     "System.Nullable`1: System.Nullable`1 is generic, so add its types, as in `System.Nullable`1<int>`",

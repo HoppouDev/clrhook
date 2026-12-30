@@ -35,6 +35,17 @@ internal static class News
     internal static string? Label(int number) => number == 0 ? null : $"label {number}";
     internal static Load Pack(int number) => new($"load {number}");
 
+    internal static string[]? Names(int count) => null;
+    internal static string[][] Table(int count) => [];
+    internal static int[][] Triangle(int count) => [];
+    internal static Load?[] Loads(int count) => [];
+    internal static bool[] Flags() => [];
+    internal static (string?, int)[] Scores(string name) => [];
+    internal static Player?[] Crew(Player first, Player? second) => [first, second];
+    internal static string[] Swap(string first, string second) => [first, second];
+    internal static IEntity?[] Entities(object any) => [];
+    internal static string Join(string[] names, Player player) => $"{player}: {string.Join(' ', names)}";
+
     internal static async Task<Load?> Send(string label, int number)
     {
         await Task.Yield();

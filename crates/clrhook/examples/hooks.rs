@@ -776,6 +776,60 @@ hooks! {
         load.set(NewLabel { label });
     }
 
+    "MyApp.News:Names" => fn on_names(count: i32) -> ControlFlow<Vec<String>> {
+        ControlFlow::Break((0..count).map(|one| format!("name {one}")).collect())
+    }
+
+    after "MyApp.News:Table" => fn after_table(_table: Object, count: i32) -> ControlFlow<Vec<Vec<String>>> {
+        ControlFlow::Break((0..count).map(|row| vec![format!("{row}"); row as usize]).collect())
+    }
+
+    "MyApp.News:Triangle" => fn on_triangle(count: i32) -> ControlFlow<Vec<Vec<i32>>> {
+        ControlFlow::Break((0..count).map(|row| (0..=row).collect()).collect())
+    }
+
+    "MyApp.News:Loads" => fn on_loads(count: i32) -> ControlFlow<Vec<NewLabel>> {
+        // The class allows no empty label, so the fourth object isn't made.
+        let labels = (0..count).map(|one| "x".repeat((one - 3).unsigned_abs() as usize));
+        ControlFlow::Break(labels.map(|label| NewLabel { label }).collect())
+    }
+
+    "MyApp.News:Flags" => fn on_flags() -> ControlFlow<Vec<bool>> {
+        ControlFlow::Break(vec![true, false, true])
+    }
+
+    "MyApp.News:Scores" => fn on_scores(name: Str) -> ControlFlow<[Best; 3]> {
+        ControlFlow::Break([
+            Best { name: Some(name), score: 1 },
+            Best { name: None, score: 2 },
+            Best { name: Some(name), score: 3 },
+        ])
+    }
+
+    after "MyApp.News:Crew" => fn after_crew(
+        crew: &[Option<Player>], _first: Player, _second: Option<Player>,
+    ) -> ControlFlow<[Option<Player>; 3]> {
+        match crew[1] {
+            Some(second) => ControlFlow::Break([Some(second), None, crew[0]]),
+            None => ControlFlow::Continue(()),
+        }
+    }
+
+    "MyApp.News:Swap" => fn on_swap(first: Str, second: Str) -> ControlFlow<[Option<Str>; 2]> {
+        ControlFlow::Break([Some(second), Some(first)])
+    }
+
+    "MyApp.News:Entities" => fn on_entities(any: Object) -> ControlFlow<[Option<Object>; 1]> {
+        ControlFlow::Break([Some(any)])
+    }
+
+    "MyApp.News:Join" => fn on_join(names: Slot<&[Option<Str>], Vec<String>>, player: Slot<Player, NewPlayer>) -> ControlFlow<String> {
+        let names_twice = names.get().iter().chain(names.get()).flatten().map(ToString::to_string).collect();
+        names.set(names_twice);
+        player.set(NewPlayer { name: "Dan".to_owned() });
+        ControlFlow::Continue(())
+    }
+
     "MyApp.Methods:Failure" => fn on_failure(text: Option<Str>) -> ControlFlow<NewError> {
         let message = text.map_or("none".to_owned(), |text| text.to_string());
         ControlFlow::Break(NewError { message, inner: NewCause { message: "cause".to_owned() } })

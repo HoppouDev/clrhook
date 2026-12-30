@@ -313,5 +313,11 @@ hooks! {
     "MyApp.News:Greet" => fn wrong_new(_player: Slot<Object, NewRock>, _name: Str) {}
     "MyApp.News:Greet" => fn no_new(_player: Slot<Object, NoConstructor>, _name: Str) {}
     after "MyApp.News:Greet" => fn late_slot(_greeting: Str, _player: Object, _name: Slot<Str, String>) {}
+    "MyApp.News:Names" => fn other_lists(_count: i32) -> ControlFlow<Vec<Vec<i32>>> {
+        ControlFlow::Break(Vec::new())
+    }
+    "MyApp.News:Entities" => fn other_objects(_any: Object) -> ControlFlow<[Option<Str>; 1]> {
+        ControlFlow::Break([None])
+    }
     "MyApp.Methods:Loop" => fn no_mistake(_count: i32) {}
 }

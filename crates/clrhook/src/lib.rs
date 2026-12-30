@@ -35,7 +35,7 @@ pub mod private {
     pub use crate::com::class_object;
     pub use crate::hook::{Hook, Outcome, Parameter, Skip, run};
     pub use crate::layout::{Declaration, Field, Layouts, View};
-    pub use crate::make::{Constructor, Input, Kind};
+    pub use crate::make::{Constructor, Input, Kind, List, Row};
     pub use crate::metadata::CsType;
     pub use crate::object::OBJECT;
     pub use crate::types::{ADDRESS, Returned, Returns, Scope};

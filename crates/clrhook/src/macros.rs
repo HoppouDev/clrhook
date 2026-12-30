@@ -310,7 +310,7 @@ macro_rules! class {
 macro_rules! value {
     // Last come the lifetime of the struct in its own implementations and in those of one call.
     (
-        @declare $kind:ident, $field_kind:ident, $lifetime:lifetime, [$($own:tt)*], [$($during:tt)*],
+        @declare $kind:ident, $plain:literal, $field_kind:ident, $lifetime:lifetime, [$($own:tt)*], [$($during:tt)*],
         $(#[$attribute:meta])*
         $visibility:vis struct $name:ident = $class:literal {
             $($(#[$field_attribute:meta])* $field:ident $(= $cs_name:literal)?: $type:ty),* $(,)?
@@ -370,6 +370,8 @@ macro_rules! value {
 
         // SAFETY: `prepare` compares its size and all fields with those of the C# struct.
         unsafe impl $($own)* $crate::Element for $name $($own)* {
+            const PLAIN: bool = $plain;
+
             fn fits(cs_type: $crate::private::CsType<'_>) -> bool {
                 cs_type.is_struct_named($class)
             }
@@ -383,7 +385,7 @@ macro_rules! value {
         $visibility:vis struct $name:ident = $($rest:tt)*
     ) => {
         $crate::value! {
-            @declare Value, stored, 'static, [], [],
+            @declare Value, true, stored, 'static, [], [],
             $(#[$attribute])* $visibility struct $name = $($rest)*
         }
     };
@@ -392,7 +394,7 @@ macro_rules! value {
         $visibility:vis struct $name:ident<$lifetime:lifetime> = $($rest:tt)*
     ) => {
         $crate::value! {
-            @declare Changeable, held, $lifetime, [<$lifetime>], [<'during>],
+            @declare Changeable, false, held, $lifetime, [<$lifetime>], [<'during>],
             $(#[$attribute])* $visibility struct $name = $($rest)*
         }
     };
@@ -440,6 +442,45 @@ macro_rules! value {
 ///     struct NewHit<'call> = "MyApp.Hit" {
 ///         source: Option<Object<'call>>,
 ///         weapon: NewWeapon,
+///     }
+/// }
+/// ```
+///
+/// A `Vec` of such types makes an array:
+///
+/// ```
+/// clrhook::new! {
+///     struct NewTeam = "MyApp.Team" {
+///         names: Vec<String>,
+///         scores: Vec<Vec<i32>>,
+///     }
+/// }
+/// ```
+///
+/// Objects that the hook has can't be in a `Vec`, where the garbage collector doesn't find them:
+///
+/// ```compile_fail
+/// use std::ops::ControlFlow;
+///
+/// use clrhook::{Object, hooks};
+///
+/// hooks! {
+///     "MyApp.Game:GetPlayers" => fn on_players(game: Object) -> ControlFlow<Vec<Option<Object>>> {
+///         ControlFlow::Break(vec![Some(game)])
+///     }
+/// }
+/// ```
+///
+/// They need an array of a fixed size instead:
+///
+/// ```
+/// use std::ops::ControlFlow;
+///
+/// use clrhook::{Object, hooks};
+///
+/// hooks! {
+///     "MyApp.Game:GetPlayers" => fn on_players(game: Object) -> ControlFlow<[Option<Object>; 1]> {
+///         ControlFlow::Break([Some(game)])
 ///     }
 /// }
 /// ```

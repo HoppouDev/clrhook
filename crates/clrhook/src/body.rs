@@ -25,7 +25,7 @@ pub(crate) struct Call {
     pub(crate) loads: Vec<Instruction>,
     /// What checks and makes the arguments that the function has changed.
     ///
-    /// In all code from here on, a branch counts the instructions up to its target, as `skip` returns it.
+    /// In all code from here on, a branch counts the instructions up to its target, as `branch` returns it.
     pub(crate) checks: Vec<Instruction>,
     /// What puts the result of the hook on the stack, if it can make the method return at once.
     pub(crate) skip: Option<Vec<Instruction>>,
@@ -234,18 +234,21 @@ fn insert(
     Ok(())
 }
 
-/// Returns a branch over the next instructions, or back if there are fewer than none, for [`insert_code`].
-pub(crate) fn skip(opcode: Opcode, count: usize) -> Instruction {
+/// Returns a branch for [`insert_code`] to the instruction that is so far away, where 1 is the next one.
+pub(crate) fn branch(opcode: Opcode, distance: i32) -> Instruction {
     Instruction {
         opcode,
-        operand: Operand::InlineBrTarget(count as i32 + 1),
+        operand: Operand::InlineBrTarget(distance),
     }
 }
 
 /// Inserts code in which each branch counts the instructions up to its target.
 fn insert_code(editor: &mut MethodEditor, next: Label, code: &[Instruction]) -> Result<(), Error> {
     let is_branch = |one: &Instruction| matches!(one.operand, Operand::InlineBrTarget(_));
-    // The editor needs the target first, so something else takes the place of a branch until all are there.
+    if !code.iter().any(is_branch) {
+        return editor.insert_before(next, code.iter().cloned());
+    }
+    // The editor needs the target first, so a `nop` takes the place of a branch until all are there.
     let others = code.iter().map(|one| {
         if is_branch(one) {
             Instruction::nop()
@@ -253,19 +256,20 @@ fn insert_code(editor: &mut MethodEditor, next: Label, code: &[Instruction]) -> 
             one.clone()
         }
     });
-    editor.insert_before(next, others)?;
-    if !code.iter().any(is_branch) {
-        return Ok(());
-    }
-    let labels: Vec<_> = editor.labels().collect();
-    let end = labels.iter().position(|one| *one == next);
-    let start = end.ok_or(ErrorKind::InvalidCil)? - code.len();
+    // More code can follow later, so the last target gets an instruction of its own.
+    editor.insert_before(next, others.chain([Instruction::nop()]))?;
+    let labels: Vec<_> = editor.labels().take_while(|one| *one != next).collect();
+    let labels = &labels[labels.len() - code.len() - 1..];
     for (index, one) in code.iter().enumerate() {
         if let Operand::InlineBrTarget(distance) = one.operand {
-            let target = (start + index).checked_add_signed(distance as isize);
+            let target = index.checked_add_signed(distance as isize);
             let target = target.and_then(|target| labels.get(target));
-            let target = *target.ok_or(ErrorKind::InvalidCil)?;
-            editor.insert_branch_before(labels[start + index], one.opcode, target)?;
+            // The `nop` stays in front, because other branches can lead to it.
+            editor.insert_branch_before(
+                labels[index + 1],
+                one.opcode,
+                *target.ok_or(ErrorKind::InvalidCil)?,
+            )?;
         }
     }
     Ok(())
@@ -368,26 +372,42 @@ mod tests {
     fn counts_the_instructions_up_to_the_target_of_a_branch() {
         let checks = vec![
             Instruction::ldc_i4(1),
-            skip(Opcode::BRTRUE, 2),
-            Instruction::ldc_i8(2),
-            Instruction::pop(),
-            Instruction::ldc_i4(3),
-            skip(Opcode::BRFALSE, 0),
+            branch(Opcode::BRTRUE, 2),
+            branch(Opcode::BR, 3),
+            Instruction::ldc_i4(2),
+            branch(Opcode::BRFALSE, -4),
         ];
         let call = Call {
             checks,
+            skip: Some(vec![Instruction::ldc_i4(3)]),
             ..call(&[])
         };
         let body = add_calls(&[0x06, 0x2a], &before(vec![call])).unwrap();
         let method = Method::parse(&body).unwrap();
-        let branches: Vec<_> = method.instructions[4..]
+        let mut ends = Vec::new();
+        for one in &method.instructions {
+            ends.push(ends.last().unwrap_or(&0) + one.len() as i32);
+        }
+        // Each jump as the instruction before its target.
+        let jumps = method
+            .instructions
             .iter()
-            .filter(|one| matches!(one.operand, Operand::InlineBrTarget(_)))
-            .map(|one| one.operand.clone())
-            .collect();
-        // The `nop` behind each branch comes on top of the 10 bytes in between.
-        let expected = [11, 1].map(Operand::InlineBrTarget);
-        assert_eq!(branches, expected);
+            .zip(&ends)
+            .filter_map(|(one, end)| {
+                let Operand::InlineBrTarget(distance) = one.operand else {
+                    return None;
+                };
+                let before = ends.iter().position(|one| *one == end + distance);
+                Some((one.opcode, method.instructions[before.unwrap()].opcode))
+            });
+        let expected = [
+            (Opcode::BRTRUE, Opcode::BR),
+            (Opcode::BR, Opcode::BRFALSE),
+            (Opcode::BRFALSE, Opcode::CALLI),
+            // This is that of the hook, which leads past its `ret`.
+            (Opcode::BRFALSE, Opcode::RET),
+        ];
+        assert_eq!(jumps.collect::<Vec<_>>(), expected);
     }
 
     #[test]

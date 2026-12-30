@@ -9,7 +9,7 @@ use clr_profiler_sys::{
 };
 use thiserror::Error;
 
-use crate::body::{Awaited, Call, Changes, add_calls, has_tail_call, skip};
+use crate::body::{Awaited, Call, Changes, add_calls, branch, has_tail_call};
 use crate::hook::{Hook, Parameter};
 use crate::layout::Layouts;
 use crate::make::{self, Kind, MakeError};
@@ -543,7 +543,7 @@ impl Slot {
     fn take(&self, made: Vec<Instruction>, store: Instruction) -> Vec<Instruction> {
         let mut code = self.new_place().to_vec();
         code.push(Instruction::ldind_i());
-        code.push(skip(Opcode::BRTRUE, made.len() + 1));
+        code.push(branch(Opcode::BRTRUE, made.len() as i32 + 2));
         code.extend(made);
         code.push(store);
         code

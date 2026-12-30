@@ -56,6 +56,8 @@ That can include objects, which the garbage collector has to find there, so the 
 Its order in memory is up to the runtime, and the attach stores the place of each input for the hook.
 A new struct also has a place in that variable, where the method fills it field by field, because not every struct has a constructor for that.
 For a new string or array, the hook leaves the address of a copy, and the method makes an object of that length and calls back into Rust to fill it.
+If the elements of an array have to be made as well, the method does that in a loop, for which it calls into Rust before each one.
+Objects that the hook has must not wait in Rust's memory for that, so an array with those has a fixed size and room for each in the variable.
 A `Slot` works the same for an argument, but the hook gets the address of a variable with two more addresses, that of the old value and that for the new one.
 The hook sets the second to null when it has left a new value, and only then does the method make that and store it.
 An `after` hook is called before every `ret`.

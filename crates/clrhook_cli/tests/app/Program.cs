@@ -63,6 +63,9 @@ static class Program
                 flo.Last.Apply();
                 Methods.Team([eve, null, flo]);
                 break;
+            case "inherited fields":
+                new Numbers().Show();
+                break;
             case "classes":
                 Boss gus = new("Gus");
                 Rock rock = new();

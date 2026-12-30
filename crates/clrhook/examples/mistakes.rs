@@ -104,7 +104,7 @@ class! {
     struct WrongPlayer = "MyApp.Player" {
         name: Str,
         count = "Count": i32,
-        tag = "Tag": Option<Str>,
+        tag = "Tag": Option<Any<i32>>,
         health = "Health": f32,
         level = "Level": &mut i32,
         friend = "Friend": Option<Unbound>,

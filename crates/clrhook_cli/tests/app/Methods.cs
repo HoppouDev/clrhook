@@ -434,6 +434,26 @@ class Player(string name) : Entity
 
 class Boss(string name) : Player(name);
 
+class Pair<TFirst, TSecond>(TFirst first, TSecond second)
+{
+    internal TFirst First = first;
+    internal TSecond[] Others = [second, second];
+    internal string? Label = "label";
+}
+
+class Swapped<T>(T one, int two) : Pair<int, T>(two, one);
+
+class Numbers() : Swapped<short>(6, 5)
+{
+    internal void Show()
+    {
+        Others[1]++;
+        Print();
+    }
+
+    internal void Print() => Console.WriteLine($"{First} {Others.Length} {Label}");
+}
+
 class Box<T>(T value)
 {
     internal async Task<int> Count(int start)

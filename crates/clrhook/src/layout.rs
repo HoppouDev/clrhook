@@ -125,10 +125,12 @@ impl Field {
         let field = fields
             .find(|field| field.name == self.name)
             .ok_or(LayoutError::NoField(self.name))?;
-        if !(self.fits)(field.cs_type(program)) {
+        // Only an argument or a result that is a `T` becomes an object, but a field can hold a number.
+        let cs_type = field.cs_type(program);
+        if cs_type.is_parameter() || !(self.fits)(cs_type) {
             return Err(LayoutError::FieldType {
                 name: self.name,
-                cs_type: field.cs_type(program).describe(),
+                cs_type: cs_type.describe(),
                 rust_type: self.rust_type,
             });
         }

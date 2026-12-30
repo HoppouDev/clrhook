@@ -235,6 +235,14 @@ fn reads_fields_of_every_kind() {
 }
 
 #[test]
+fn reads_fields_of_generic_base_classes() {
+    check(
+        "inherited fields",
+        &["hook: 5 [6, 7] Some(\"label\")", "5 2 label"],
+    );
+}
+
+#[test]
 fn checks_the_class_of_every_object() {
     let skipped = "clrhook: skipped the hook of MyApp.Methods:Meet, because `_rock` is null or of another class";
     check(
@@ -983,7 +991,7 @@ const MISTAKES: &[&str] = &[
     "MyApp.Union: it has a layout that Rust can't repeat, so declare it with `class!`",
     "MyApp.Player: there is no field name, or it is static",
     "MyApp.Player: there is no field Count, or it is static",
-    "MyApp.Player: the field Tag is of the type T, not Option<Str>",
+    "MyApp.Player: the field Tag is of the type string, not Option<Any<i32>>",
     "MyApp.Player: the field Health is of the type double, not f32",
     "MyApp.Player: the field Level is of the type int, not &mut i32",
     "MyApp.Player: the field Friend is of the type MyApp.Entity, not Option<Unbound>",

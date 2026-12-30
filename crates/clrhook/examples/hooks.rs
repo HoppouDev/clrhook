@@ -8,6 +8,14 @@ use std::time::Duration;
 
 use clrhook::{Flow, Generic, Object, Slot, Str, class, delegate, hooks, new, value};
 
+class! {
+    struct Numbers = "MyApp.Numbers" {
+        first = "First": i32,
+        others = "Others": &[i16],
+        label = "Label": Option<Str>,
+    }
+}
+
 value! {
     struct Vector3 = "System.Numerics.Vector3" {
         x = "X": f32,
@@ -417,6 +425,11 @@ hooks! {
         let friend = player.friend().map(|friend| friend.name());
         let (name, health) = (player.name(), player.health());
         println!("hook: {level} {alive} {place:?} {scores:?} {last} {rank:?} {friend:?} {name} {health}");
+    }
+
+    "MyApp.Numbers:Print" => fn on_print(numbers: Numbers) {
+        let (first, others, label) = (numbers.first(), numbers.others(), numbers.label());
+        println!("hook: {first} {others:?} {label:?}");
     }
 
     "MyApp.Methods:Hits" => fn on_hits(hit: Hit, other: Hit, union: Union) {

@@ -111,6 +111,7 @@ pub(crate) struct Class<'a> {
 }
 
 /// A class with the types that a name has given it, which only a generic one needs.
+#[derive(Clone)]
 pub(crate) struct Instance<'a> {
     pub(crate) class: Class<'a>,
     arguments: Vec<Argument<'a>>,
@@ -379,6 +380,29 @@ impl Program {
         }
     }
 
+    /// Returns the base class with its types, unless there is none or it can't be found.
+    fn base<'a>(&'a self, instance: &Instance<'a>) -> Option<Instance<'a>> {
+        let module = instance.class.module;
+        let (_, token) = instance.class.props().ok()?;
+        let arguments = if token.table() == TYPE_SPEC {
+            let signature = parse_type(module.type_signature(token)?).ok()?;
+            let TypeSignature::GenericInstance { arguments, .. } = signature else {
+                return None;
+            };
+            let types = &instance.arguments;
+            let arguments = arguments.into_iter();
+            arguments
+                .map(|one| Argument::with_types(module, one, types))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Some(Instance {
+            class: self.resolve(module, token)?,
+            arguments,
+        })
+    }
+
     /// Returns whether a class is another one or inherits from it.
     fn inherits<'a>(&'a self, class: Class<'a>, other: Class<'a>) -> bool {
         iter::successors(Some(class), |class| {
@@ -410,6 +434,7 @@ impl Program {
             fields: Vec::new(),
         };
         let mut id = first;
+        let mut known = Some(instance.clone());
         while id != 0 {
             let (mut module, mut base) = (0, 0);
             // SAFETY: The class is from the runtime, and the call may leave out what isn't asked for.
@@ -432,13 +457,14 @@ impl Program {
             if let Some(module) = self.modules.iter().find(|one| one.id == module) {
                 for field in offsets(&self.runtime, id)?.1 {
                     let mut field = module.field(&field)?;
-                    if id == first {
-                        field.types.clone_from(&instance.arguments);
+                    if let Some(known) = &known {
+                        field.types.clone_from(&known.arguments);
                     }
                     layout.fields.push(field);
                 }
             }
             id = base;
+            known = known.and_then(|one| self.base(&one));
         }
         Ok(layout)
     }
@@ -450,6 +476,22 @@ impl<'a> Argument<'a> {
             module,
             signature,
             types: Vec::new(),
+        }
+    }
+
+    /// Returns a type of a signature in which each `T` stands for one of the given types.
+    fn with_types(module: &'a Module, signature: TypeSignature, types: &[Self]) -> Self {
+        match signature {
+            TypeSignature::Modifier { element, .. } => Self::with_types(module, *element, types),
+            TypeSignature::GenericParameter {
+                method: false,
+                index,
+            } if let Some(argument) = types.get(index as usize) => argument.clone(),
+            _ => Self {
+                module,
+                signature,
+                types: types.to_vec(),
+            },
         }
     }
 

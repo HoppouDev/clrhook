@@ -54,6 +54,35 @@ value! {
     }
 }
 
+value! {
+    struct Best<'call> = "System.ValueTuple`2<string, int>" {
+        name = "Item1": Option<Str<'call>>,
+        score = "Item2": i32,
+    }
+}
+
+value! {
+    struct Owned<'call> = "System.Collections.Generic.KeyValuePair`2<string, MyApp.IEntity>" {
+        key: Option<Str<'call>>,
+        value: Option<Object<'call>>,
+    }
+}
+
+value! {
+    struct WholeHit<'call> = "MyApp.Hit" {
+        source = "Source": Option<Player<'call>>,
+        amount = "Amount": i32,
+        fatal = "Fatal": u8,
+    }
+}
+
+value! {
+    struct Nest<'call> = "MyApp.Nest" {
+        numbers = "Numbers": Option<Object<'call>>,
+        hit = "Hit": WholeHit<'call>,
+    }
+}
+
 class! {
     struct Named = "System.ValueTuple`2<string, int>" {
         name = "Item1": Str,
@@ -455,6 +484,25 @@ hooks! {
         println!("hook: {entry:?} {} {}", named.name(), named.number());
         entry.key.x = 0.25;
         entry.value = 200;
+    }
+
+    after "MyApp.Methods:Best" => fn after_best(best: &mut Best, _name: Option<Str>, other: Option<Str>) {
+        best.name = other;
+        best.score *= 2;
+    }
+
+    "MyApp.Methods:Aim" => fn on_aim(hit: &mut WholeHit, other: Option<Player>) {
+        println!("hook: {:?} {} {}", hit.source.map(|source| source.name()), hit.amount, hit.fatal);
+        *hit = WholeHit { source: other, amount: hit.amount + 1, fatal: 1 };
+    }
+
+    "MyApp.Methods:Own" => fn on_own(name: Str, value: Option<Object>) -> ControlFlow<Owned> {
+        ControlFlow::Break(Owned { key: Some(name), value })
+    }
+
+    after "MyApp.Methods:Fill" => fn after_fill(nest: &mut Nest, source: Player, numbers: Option<Object>) {
+        nest.hit.source = Some(source);
+        nest.numbers = numbers;
     }
 
     after "MyApp.Methods:First" => fn after_first(first: &Cell<i32>, _numbers: Object) {

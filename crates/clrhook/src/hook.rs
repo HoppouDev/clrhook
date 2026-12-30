@@ -7,7 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use crate::layout::Layouts;
 use crate::metadata::CsType;
 use crate::object::Reference;
-use crate::types::{Scope, Type, Value};
+use crate::types::{Changeable, Scope, Type};
 
 /// A function that a method calls.
 #[derive(Debug)]
@@ -116,7 +116,7 @@ pub enum Kind {
     Run,
     /// Nothing, because the method has no result.
     Nothing,
-    /// Plain data.
+    /// Plain data, or a struct with objects whose classes the method has to check.
     Value,
     /// An object, whose class the method has to check.
     Object,
@@ -194,7 +194,7 @@ unsafe fn write<T>(outcome: ControlFlow<T>, place: *mut ()) -> Flow {
     }
 }
 
-impl<T: Value> Outcome for ControlFlow<T> {
+impl<T: Changeable> Outcome for ControlFlow<T> {
     const KIND: Kind = Kind::Value;
 
     fn matches(result: CsType<'_>) -> bool {

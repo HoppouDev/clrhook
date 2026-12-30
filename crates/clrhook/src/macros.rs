@@ -221,7 +221,7 @@ macro_rules! class {
     };
 }
 
-/// Declares a Rust struct for a C# struct of plain data.
+/// Declares a Rust struct for a C# struct.
 ///
 /// It needs all fields of the C# struct in their order in memory, and attaching fails with that order if it is wrong.
 /// A field has the same name as in C#, unless that follows it as text.
@@ -248,7 +248,41 @@ macro_rules! class {
 /// }
 /// ```
 ///
-/// Objects are no plain data, so a struct with one in it needs [`class!`] instead:
+/// A struct with objects in it needs a lifetime, because they can't be kept any longer than the hook runs.
+/// They can be null, so they are always an `Option`:
+///
+/// ```
+/// use clrhook::{Object, Str, hooks, value};
+///
+/// value! {
+///     struct Entry<'call> = "System.ValueTuple`2<string, int>" {
+///         name = "Item1": Option<Str<'call>>,
+///         score = "Item2": i32,
+///     }
+/// }
+///
+/// hooks! {
+///     after "MyApp.Game:GetBest" => fn on_best(best: &mut Entry, _game: Object) {
+///         best.score += 1;
+///     }
+/// }
+/// ```
+///
+/// Such a struct can only be changed in an argument or a result, and not through a `Cell`:
+///
+/// ```compile_fail,E0277
+/// clrhook::value! {
+///     struct Hit<'call> = "MyApp.Hit" {
+///         source: Option<clrhook::Str<'call>>,
+///     }
+/// }
+///
+/// clrhook::hooks! {
+///     "MyApp.Game:Apply" => fn on_apply(_hit: &std::cell::Cell<Hit>) {}
+/// }
+/// ```
+///
+/// Without a lifetime it would be plain data, which objects aren't:
 ///
 /// ```compile_fail,E0277
 /// clrhook::value! {
@@ -259,7 +293,9 @@ macro_rules! class {
 /// ```
 #[macro_export]
 macro_rules! value {
+    // Last come the lifetime of the struct in its own implementations and in those of one call.
     (
+        @declare $kind:ident, $field_kind:ident, $lifetime:lifetime, [$($own:tt)*], [$($during:tt)*],
         $(#[$attribute:meta])*
         $visibility:vis struct $name:ident = $class:literal {
             $($(#[$field_attribute:meta])* $field:ident $(= $cs_name:literal)?: $type:ty),* $(,)?
@@ -269,14 +305,14 @@ macro_rules! value {
         #[allow(dead_code, reason = "a library also has to declare the fields that it doesn't use")]
         #[derive(Clone, Copy, Debug)]
         #[repr(C)]
-        $visibility struct $name {
+        $visibility struct $name $($own)* {
             $($(#[$field_attribute])* pub $field: $type,)*
         }
 
         // SAFETY: The method hands over the address of a struct, which looks the same after `prepare`.
-        unsafe impl $crate::Type for $name {
+        unsafe impl $($own)* $crate::Type for $name $($own)* {
             type Raw = ::core::option::Option<::core::ptr::NonNull<()>>;
-            type During<'call> = Self;
+            type During<'during> = $name $($during)*;
             const RAW: &'static [u8] = $crate::private::ADDRESS;
 
             fn matches(cs_type: $crate::private::CsType<'_>) -> bool {
@@ -289,7 +325,7 @@ macro_rules! value {
                         class: $class,
                         size: ::core::mem::size_of::<Self>(),
                         fields: &[$((
-                            $crate::private::Field::stored::<$type>(
+                            $crate::private::Field::$field_kind::<$lifetime, $type>(
                                 [$($cs_name,)? ::core::stringify!($field)][0],
                                 ::core::stringify!($type),
                             ),
@@ -299,31 +335,50 @@ macro_rules! value {
                 });
             }
 
-            unsafe fn load(
+            unsafe fn load<'during>(
                 raw: Self::Raw,
-                _scope: $crate::private::Scope<'_>,
-            ) -> ::core::option::Option<Self> {
+                _scope: $crate::private::Scope<'during>,
+            ) -> ::core::option::Option<$name $($during)*> {
+                let place = raw?.cast::<$name $($during)*>();
                 // SAFETY: The caller guarantees such a struct, which may be part of a packed one.
-                ::core::option::Option::Some(unsafe { raw?.cast::<Self>().read_unaligned() })
+                ::core::option::Option::Some(unsafe { place.read_unaligned() })
             }
 
-            unsafe fn read(
+            unsafe fn read<'during>(
                 place: ::core::ptr::NonNull<()>,
-                scope: $crate::private::Scope<'_>,
-            ) -> ::core::option::Option<Self> {
+                scope: $crate::private::Scope<'during>,
+            ) -> ::core::option::Option<$name $($during)*> {
                 // SAFETY: The caller guarantees such a struct as the field.
                 unsafe { Self::load(::core::option::Option::Some(place), scope) }
             }
         }
 
         // SAFETY: `prepare` compares its size and all fields with those of the C# struct.
-        unsafe impl $crate::Element for $name {
+        unsafe impl $($own)* $crate::Element for $name $($own)* {
             fn fits(cs_type: $crate::private::CsType<'_>) -> bool {
                 cs_type.is_struct_named($class)
             }
         }
 
-        // SAFETY: All fields are plain data.
-        unsafe impl $crate::Value for $name {}
+        // SAFETY: `Field` allows only fields that make it so.
+        unsafe impl $($own)* $crate::$kind for $name $($own)* {}
+    };
+    (
+        $(#[$attribute:meta])*
+        $visibility:vis struct $name:ident = $($rest:tt)*
+    ) => {
+        $crate::value! {
+            @declare Value, stored, 'static, [], [],
+            $(#[$attribute])* $visibility struct $name = $($rest)*
+        }
+    };
+    (
+        $(#[$attribute:meta])*
+        $visibility:vis struct $name:ident<$lifetime:lifetime> = $($rest:tt)*
+    ) => {
+        $crate::value! {
+            @declare Changeable, held, $lifetime, [<$lifetime>], [<'during>],
+            $(#[$attribute])* $visibility struct $name = $($rest)*
+        }
     };
 }

@@ -35,6 +35,12 @@ struct Position(byte layer, double x, short y)
 // It is too big for registers.
 readonly record struct Big(long A, Position Inner, bool Flag);
 
+struct Nest
+{
+    internal Hit Hit;
+    internal int[]? Numbers;
+}
+
 // It is no plain data, and the runtime puts the object first.
 struct Hit
 {
@@ -228,6 +234,32 @@ static class Methods
     internal static int? Half(int? number) => number / 2;
     internal static (byte, double) Split(int number) => ((byte)number, number / 4.0);
     internal static KeyValuePair<Position, Color> Enter((string Name, int Number) named) => new(new(1, 2, 3), Color.Red);
+
+    internal static (string?, int) Best(string? name, string? other) => (name, 4);
+    internal static string Aim(Hit hit, Player? other) => hit.ToString();
+    internal static KeyValuePair<string, IEntity?> Own(string name, object? value) => new(name, null);
+    internal static Nest Fill(Player source, object numbers) => new() { Hit = new(), Numbers = null };
+
+    // Changes structs on some threads, while others force garbage collections.
+    internal static int Swaps()
+    {
+        int wrong = 0;
+        Parallel.For(0, 8, worker =>
+        {
+            for (int i = 0; i < 20_000; i++)
+            {
+                if (Best("no", $"{i}") != ($"{i}", 8))
+                {
+                    Interlocked.Increment(ref wrong);
+                }
+                if (i % 200 == 0)
+                {
+                    GC.Collect(0);
+                }
+            }
+        });
+        return wrong;
+    }
 
     // It has local variables of its own, also one of the type that it returns.
     internal static Hit Strike(Player source, int amount)

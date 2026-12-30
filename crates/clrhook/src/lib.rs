@@ -20,7 +20,7 @@ mod types;
 
 pub use hook::Flow;
 pub use object::{Object, Reference, Str};
-pub use types::{Element, Type, Value};
+pub use types::{Changeable, Element, Type, Value};
 
 /// What the macros expand to, which is not for direct use.
 #[doc(hidden)]

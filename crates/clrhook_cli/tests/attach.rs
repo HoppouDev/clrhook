@@ -556,6 +556,32 @@ fn changes_results_that_are_generic_structs() {
 }
 
 #[test]
+fn changes_structs_with_objects_and_checks_their_classes() {
+    check_change(
+        "structs with objects",
+        &[
+            "(Ida, 4) (Ida, 4) 160000",
+            "( 2 False) (Lea 0 False)",
+            "[Ida, ] [Ida, ]",
+            "( 0 False) 0",
+            "accepted",
+            "accepted",
+        ],
+        &[
+            "hook: a new player",
+            "(Jo, 8) (, 8) 0",
+            "hook: None 2 0",
+            "hook: Some(\"Lea\") 0 0",
+            "(Lea 3 True) ( 1 True)",
+            "[Ida, Lea] [Ida, ]",
+            "(Lea 0 False) 2",
+            "refused",
+            "refused",
+        ],
+    );
+}
+
+#[test]
 fn changes_arguments_of_async_methods() {
     check_change("async", &["8"], &["hook: wait 4", "10"]);
 }

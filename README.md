@@ -51,7 +51,7 @@ The function takes all of the method's parameters, after the object itself if th
 | enum | the type of its numbers, which is `i32` unless the enum names another |
 | pointer | `usize` |
 | `string` | `Str` |
-| struct | a type declared with `value!`, or with `class!` if it contains objects |
+| struct | a type declared with `value!`, or with `class!` to read only some fields |
 | array | `&[T]`, such as `&[i32]` |
 | class or interface | a type declared with `class!`, or `Object` for any object |
 | any object that can be null | `Option`, such as `Option<Str>` |
@@ -107,6 +107,28 @@ hooks! {
     }
 }
 ```
+
+A struct with objects in it needs a lifetime, because the hook can't keep them, and its objects are always an `Option`:
+
+```rust
+use clrhook::{Object, Str, hooks, value};
+
+value! {
+    struct Entry<'call> = "System.ValueTuple`2<string, int>" {
+        name = "Item1": Option<Str<'call>>,
+        score = "Item2": i32,
+    }
+}
+
+hooks! {
+    after "MyApp.Game:GetBest" => fn on_best(best: &mut Entry, _game: Object, player: Option<Str>) {
+        best.name = player;
+        best.score += 1;
+    }
+}
+```
+
+After such a hook, .NET checks the class of every object in the struct, so the method throws an `InvalidCastException` if one doesn't fit.
 
 Properties work if the compiler makes a field for them, as for `Name { get; set; }`, and so do the fields of base classes.
 
@@ -238,7 +260,8 @@ You can then attach the corrected library.
   Other methods of generic classes are.
 - The types of a generic struct can't be generic themselves, as in `(int?, int)`.
 - Fields can only be read, and only if they aren't static and their class isn't generic.
-- Hooks can't change results that are structs with objects in them, such as `(string, int)`, and can't make new objects other than strings.
+- Structs with objects in them can only be changed as an argument or result, and not behind a `ref`.
+- Hooks can't make new objects other than strings, and new strings only as a result.
 - An `async` method returns its task as soon as it has to wait, so an `after` hook runs before the work is done.
 - `after` isn't possible for the runtime-async methods of .NET 11 and for methods with tail calls, which F# makes.
   Skipping isn't possible for runtime-async methods either.

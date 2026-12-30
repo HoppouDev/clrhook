@@ -7,9 +7,9 @@ use thiserror::Error;
 
 use crate::metadata::{self, ClassError, CsType, Layout, Program};
 use crate::object::Object;
-use crate::types::{Scope, Type, Value};
+use crate::types::{Element, Scope, Type, Value};
 
-/// A struct of plain data, as `value!` declares it.
+/// A struct with all of its fields, as `value!` declares it.
 #[derive(Debug)]
 pub struct Declaration {
     /// The full name in C#.
@@ -84,9 +84,21 @@ pub struct Layouts<'a> {
 }
 
 impl Field {
-    /// Describes a field of a `value!` struct.
+    /// Describes a field of a `value!` struct of plain data.
     #[must_use]
-    pub const fn stored<T: Value>(name: &'static str, rust_type: &'static str) -> Self {
+    pub const fn stored<'call, T: Value + Type<During<'call> = T>>(
+        name: &'static str,
+        rust_type: &'static str,
+    ) -> Self {
+        Self::held::<'call, T>(name, rust_type)
+    }
+
+    /// Describes a field of a `value!` struct with objects, which must not outlive the call.
+    #[must_use]
+    pub const fn held<'call, T: Element + Type<During<'call> = T>>(
+        name: &'static str,
+        rust_type: &'static str,
+    ) -> Self {
         Self {
             name,
             rust_type,

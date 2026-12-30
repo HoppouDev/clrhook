@@ -172,6 +172,8 @@ fn new_code(
 #[derive(Clone, Copy)]
 enum Source {
     Result,
+    /// The result that a hook leaves with its `Break`.
+    Replacement,
     Argument(u16),
 }
 
@@ -251,7 +253,38 @@ fn find_method<'a>(hook: &Hook, program: &'a Program) -> Result<Method<'a>, Hook
     if method.is_runtime_async && hook.skip.is_some() {
         return Err(HookError::RuntimeAsync("skipping"));
     }
+    changed_objects(hook, &method, program)?;
     Ok(method)
+}
+
+/// An object in a struct that a hook can change, with its place there and the signature of its type.
+type ChangedObject = (Source, usize, Vec<u8>);
+
+/// Returns all objects that a hook can change in arguments and results.
+fn changed_objects(
+    hook: &Hook,
+    method: &Method<'_>,
+    program: &Program,
+) -> Result<Vec<ChangedObject>, metadata::Error> {
+    let types = handed_over(hook, method, program);
+    let mut changed: Vec<_> = hook
+        .parameters
+        .iter()
+        .zip(types)
+        // Only `&mut T` fits without matching.
+        .filter(|(parameter, (_, cs_type))| !(parameter.matches)(*cs_type))
+        .map(|(_, one)| one)
+        .collect();
+    if hook.skip.is_some_and(|skip| skip.kind == Kind::Value) {
+        let result = CsType::new(program, method.module, &method.result);
+        changed.push((Source::Replacement, result));
+    }
+    let mut objects = Vec::new();
+    for (source, cs_type) in changed {
+        let found = cs_type.objects(method.module)?.into_iter();
+        objects.extend(found.map(|(offset, signature)| (source, offset, signature)));
+    }
+    Ok(objects)
 }
 
 /// Returns what a method hands over to a hook, where the result comes first if there is one.
@@ -325,8 +358,8 @@ fn call(
         match (source, needs_address) {
             (Source::Argument(index), false) => loads.push(Instruction::ldarg(index)),
             (Source::Argument(index), true) => loads.push(Instruction::ldarga(index)),
-            (Source::Result, false) => loads.push(Instruction::ldloc(index)),
-            (Source::Result, true) => loads.push(Instruction::ldloca(index)),
+            (Source::Result | Source::Replacement, false) => loads.push(Instruction::ldloc(index)),
+            (Source::Result | Source::Replacement, true) => loads.push(Instruction::ldloca(index)),
         }
     }
     // Last comes the place for a result from the hook, or null.
@@ -340,10 +373,30 @@ fn call(
     loads.push(place.map_or_else(|| Instruction::ldc_i4(0), Instruction::ldloca));
     loads.push(Instruction::conv_u());
     let (module, runtime) = (method.module, &program.runtime);
+    let (mut checks, mut replacement) = (Vec::new(), Vec::new());
+    for (source, offset, signature) in changed_objects(hook, method, program)? {
+        let (checks, address) = match source {
+            Source::Argument(index) => (&mut checks, Instruction::ldarga(index)),
+            Source::Result => (&mut checks, Instruction::ldloca(index)),
+            Source::Replacement => (&mut replacement, Instruction::ldloca(index)),
+        };
+        // The JIT knows nothing about an object that it finds like this, so it can't leave out the check.
+        checks.extend([
+            address,
+            Instruction::ldc_i4(offset as i32),
+            Instruction::add(),
+            Instruction::ldind_ref(),
+            Instruction::castclass(module.type_token(runtime, &signature)?),
+            Instruction::pop(),
+        ]);
+    }
     let skip = match kind {
         Kind::Run => None,
         Kind::Nothing => Some(Vec::new()),
-        Kind::Value => Some(vec![Instruction::ldloc(index)]),
+        Kind::Value => {
+            replacement.push(Instruction::ldloc(index));
+            Some(replacement)
+        }
         Kind::Text => Some(vec![
             Instruction::ldloc(index + 1),
             Instruction::ldc_i4((TEXT_LEN * size_of::<u16>()) as i32),
@@ -365,6 +418,7 @@ fn call(
         function: (hook.function)(),
         signature: module.signature_token(runtime, &signature)?,
         loads,
+        checks,
         skip,
     })
 }

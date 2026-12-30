@@ -6,6 +6,9 @@ use clr_profiler_sys::Token;
 /// The flag in the first byte of a large header that makes local variables start as zero.
 const ZEROED: u8 = 0x10;
 
+/// How many places on the stack a check takes, on top of what the function returns.
+const CHECK_STACK: usize = 2;
+
 /// A call of a hook.
 #[derive(Clone, Debug)]
 pub(crate) struct Call {
@@ -13,6 +16,8 @@ pub(crate) struct Call {
     pub(crate) signature: Token,
     /// What puts the arguments of the function on the stack.
     pub(crate) loads: Vec<Instruction>,
+    /// What checks the arguments that the function has changed, for which it needs `CHECK_STACK` places.
+    pub(crate) checks: Vec<Instruction>,
     /// What puts the result of the hook on the stack, if it can make the method return at once.
     pub(crate) skip: Option<Vec<Instruction>>,
 }
@@ -56,7 +61,8 @@ pub(crate) fn add_calls(
     }
     insert(&mut editor, before, None)?;
     // The function is on the stack with its arguments.
-    let loads = before.iter().chain(after).map(|call| call.loads.len());
+    let calls = before.iter().chain(after);
+    let loads = calls.map(|call| call.loads.len().max(CHECK_STACK));
     let skips = before.iter().chain(after).flat_map(|call| &call.skip);
     let needed = (loads.max().unwrap_or(0) + 1).max(skips.map(Vec::len).max().unwrap_or(0)) as u16;
     editor.set_max_stack(editor.max_stack().max(needed));
@@ -99,6 +105,7 @@ impl Call {
             Instruction::conv_i(),
             Instruction::calli(self.signature),
         ]);
+        instructions.extend(self.checks.iter().cloned());
         instructions
     }
 }
@@ -114,6 +121,7 @@ mod tests {
             function: ptr::without_provenance(0x1234),
             signature: Token::from_raw(0x1100_0001),
             loads: loads.to_vec(),
+            checks: Vec::new(),
             skip: None,
         }
     }

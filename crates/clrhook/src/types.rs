@@ -129,10 +129,27 @@ pub unsafe trait Element: Type {
 /// Only the macros of this crate may implement it, because .NET code relies on every item.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't plain data",
-    note = "numbers and types from `value!` are, but a struct with objects in it needs `class!`",
+    note = "numbers and types from `value!` are, unless they have a lifetime because of objects in them",
     note = "a `bool` in memory is a `u8`, because C# doesn't promise that it is 0 or 1"
 )]
 pub unsafe trait Value: Element + Copy + 'static {}
+
+/// A type that hooks can change in an argument or a result, which is plain data or a struct with objects in it.
+///
+/// The method checks the classes of the objects after the hook.
+/// They can't be changed anywhere else, because the garbage collector has to know of every change in an object.
+///
+/// # Safety
+///
+/// Only the macros of this crate may implement it, because .NET code relies on every item.
+#[diagnostic::on_unimplemented(
+    message = "a hook can't change a `{Self}`",
+    note = "it can change numbers, `bool` and types from `value!`, and replace an object or a string by returning a `ControlFlow`"
+)]
+pub unsafe trait Changeable: Element + Copy {}
+
+// SAFETY: Plain data has no objects that need a check.
+unsafe impl<T: Value> Changeable for T {}
 
 /// Implements the traits for numbers, with the C# types that they stand for.
 ///
@@ -265,9 +282,9 @@ unsafe impl<T: Value> Type for &Cell<T> {
 }
 
 // SAFETY: The method hands over the address of its own argument or result, which nothing else uses during the call.
-unsafe impl<T: Value> Type for &mut T {
+unsafe impl<T: Changeable> Type for &mut T {
     type Raw = Option<NonNull<()>>;
-    type During<'call> = &'call mut T;
+    type During<'call> = &'call mut T::During<'call>;
     const RAW: &'static [u8] = ADDRESS;
 
     fn matches(_cs_type: CsType<'_>) -> bool {
@@ -282,7 +299,10 @@ unsafe impl<T: Value> Type for &mut T {
         T::prepare(layouts);
     }
 
-    unsafe fn load<'call>(raw: Self::Raw, _scope: Scope<'call>) -> Option<&'call mut T> {
+    unsafe fn load<'call>(
+        raw: Self::Raw,
+        _scope: Scope<'call>,
+    ) -> Option<&'call mut T::During<'call>> {
         // SAFETY: The caller guarantees such an argument.
         Some(unsafe { aligned(raw?).as_mut() })
     }

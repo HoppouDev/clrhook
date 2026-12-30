@@ -146,6 +146,26 @@ static class Program
             case "generic structs":
                 Console.WriteLine($"{Methods.Half((int?)8)?.ToString() ?? "null"} {Methods.Half(null)?.ToString() ?? "null"} {Methods.Split(0)} {Methods.Split(3)} {Methods.Enter(("Ida", 5))}");
                 break;
+            case "structs with objects":
+                Player lea = new("Lea");
+                Console.WriteLine($"{Methods.Best("Ida", "Jo")} {Methods.Best("Ida", null)} {Methods.Swaps()}");
+                Console.WriteLine($"{Methods.Aim(new() { Amount = 2 }, lea)} {Methods.Aim(new() { Source = lea }, null)}");
+                Console.WriteLine($"{Methods.Own("Ida", lea)} {Methods.Own("Ida", null)}");
+                Nest nest = Methods.Fill(lea, new int[] { 1, 2 });
+                Console.WriteLine($"{nest.Hit} {nest.Numbers?.Length ?? 0}");
+                foreach (Action wrong in new Action[] { () => Methods.Own("Ida", "Jo"), () => Methods.Fill(lea, "Jo") })
+                {
+                    try
+                    {
+                        wrong();
+                        Console.WriteLine("accepted");
+                    }
+                    catch (InvalidCastException)
+                    {
+                        Console.WriteLine("refused");
+                    }
+                }
+                break;
             case "async":
                 Console.WriteLine(Methods.Wait(4).Result);
                 break;

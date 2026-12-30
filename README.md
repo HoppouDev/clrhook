@@ -232,6 +232,35 @@ hooks! {
 }
 ```
 
+`ControlFlow<Vec<i32>>` makes a new array in the same way, for all numbers and for structs without objects in them.
+
+For any other new object, `new!` declares what a constructor of its class takes, in the same order but with any names:
+
+```rust
+use std::ops::ControlFlow;
+
+use clrhook::{Object, hooks, new};
+
+new! {
+    struct NewPlayer<'call> = "MyApp.Player" {
+        name: String,
+        scores: Vec<i32>,
+        target: Option<Object<'call>>,
+    }
+}
+
+hooks! {
+    "MyApp.World:Spawn" => fn on_spawn(_world: Object, target: Object) -> ControlFlow<NewPlayer> {
+        let name = "Ann".to_owned();
+        ControlFlow::Break(NewPlayer { name, scores: vec![1, 2], target: Some(target) })
+    }
+}
+```
+
+It needs the lifetime only if there is an object in it that the hook has.
+A constructor can also take a new object, for which the field has another type from `new!`.
+The method calls the constructor after the hook, so its caller gets any exception from there.
+
 An `after` hook can't change the arguments, and it doesn't run when the method ends with an exception.
 
 Hooks run on the program's own threads, and the garbage collector waits for them.
@@ -263,7 +292,8 @@ You can then attach the corrected library.
 - Fields can only be read, and only if they aren't static and their class isn't generic.
 - Structs with objects in them can only be changed as an argument or result, and not behind a `ref`.
   The method also needs access to the classes of these objects, so none of them can be private to another class.
-- Hooks can't make new objects other than strings, and new strings only as a result.
+- Hooks can make new objects only as a result, and not for an argument or a field of a struct.
+  They need a constructor that the method has access to, and can't be delegates or arrays with objects in them.
 - An `async` method returns its task as soon as it has to wait, so an `after` hook runs before the work is done.
 - `after` isn't possible for the runtime-async methods of .NET 11 and for methods with tail calls, which F# makes.
   Skipping isn't possible for runtime-async methods either.

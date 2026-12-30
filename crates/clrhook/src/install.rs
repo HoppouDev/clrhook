@@ -10,8 +10,9 @@ use clr_profiler_sys::{
 use thiserror::Error;
 
 use crate::body::{Call, ResultLocal, add_calls, has_tail_call};
-use crate::hook::{Hook, Kind, Parameter, TEXT_LEN};
+use crate::hook::{Hook, Parameter};
 use crate::layout::Layouts;
+use crate::make::{self, Kind, MakeError};
 use crate::metadata::{self, ClassError, CsType, Method, Program};
 use crate::object::{OBJECT, STRING_LEN, STRING_TEXT};
 use crate::runtime::{CallError, check, enter, query};
@@ -29,7 +30,7 @@ pub(crate) enum InstallError {
     #[error("{target}: the method can't be changed: {source}")]
     Body {
         target: &'static str,
-        source: metadata::Error,
+        source: MakeError,
     },
 }
 
@@ -60,6 +61,8 @@ enum HookError {
     Class(#[from] ClassError),
     #[error(transparent)]
     Metadata(#[from] metadata::Error),
+    #[error(transparent)]
+    Make(#[from] MakeError),
 }
 
 /// Hooks with the new code of their methods.
@@ -139,41 +142,59 @@ fn new_code(
     program: &Program,
     method: &Method<'_>,
     hooks: &[&'static Hook],
-) -> Result<Vec<u8>, metadata::Error> {
-    let code = method.code(&program.runtime)?;
+) -> Result<Vec<u8>, MakeError> {
+    let code = method.code(&program.runtime);
+    let code = code.map_err(metadata::Error::from)?;
     let (after, before): (Vec<&Hook>, Vec<&Hook>) = hooks.iter().partition(|hook| hook.after);
     let result = CsType::new(program, method.class.module, &method.result);
     let needs_local = !after.is_empty() || before.iter().any(|hook| hook.skip.is_some());
-    let local = if needs_local && result.keyword() != Some("void") {
-        // The JIT would trust a more precise type and leave out the check of what a hook puts there.
-        let added = if result.is_object() {
-            OBJECT
-        } else {
-            method.result_signature
+    if !needs_local || result.keyword() == Some("void") {
+        let calls = |hooks: Vec<&Hook>| -> Result<Vec<_>, MakeError> {
+            let calls = hooks.iter().map(|hook| call(hook, method, program, 0, 0));
+            calls.collect()
         };
-        // The address of a text goes into a second variable, because the first one is for objects.
-        let added = [added, &[CorElementType::ELEMENT_TYPE_I.0 as u8]];
-        let locals = MethodHeader::parse(code)?.local_var_sig_tok();
-        let runtime = &program.runtime;
-        let (index, locals) = method.class.module.add_locals(runtime, locals, &added)?;
-        Some(ResultLocal { index, locals })
+        let code = add_calls(code, &calls(before)?, &calls(after)?, None);
+        return Ok(code.map_err(metadata::Error::from)?);
+    }
+    // The JIT would trust a more precise type and leave out the check of what a hook puts there.
+    let own = if result.is_object() {
+        OBJECT
     } else {
-        None
+        method.result_signature
     };
-    let index = local.map(|local| local.index);
-    let calls = |hooks: Vec<&Hook>| -> Result<Vec<_>, metadata::Error> {
-        let calls = hooks.iter().map(|hook| call(hook, method, program, index));
-        calls.collect()
+    // Each hook that has the method make its result also gets a variable for what that needs.
+    let mut added = vec![own.to_vec()];
+    for hook in before.iter().chain(&after) {
+        added.push(variable(hook, method, program)?);
+    }
+    let locals = MethodHeader::parse(code).map_err(metadata::Error::from)?;
+    let locals = locals.local_var_sig_tok();
+    let runtime = &program.runtime;
+    let module = method.class.module;
+    let (index, locals) = module.add_locals(runtime, locals, &added)?;
+    let mut variables = index + 1..;
+    let mut calls = |hooks: Vec<&Hook>| -> Result<Vec<_>, MakeError> {
+        let calls = hooks.iter().zip(&mut variables);
+        calls
+            .map(|(hook, variable)| call(hook, method, program, index, variable))
+            .collect()
     };
-    Ok(add_calls(code, &calls(before)?, &calls(after)?, local)?)
+    let (before, after) = (calls(before)?, calls(after)?);
+    let code = add_calls(code, &before, &after, Some(ResultLocal { index, locals }));
+    Ok(code.map_err(metadata::Error::from)?)
+}
+
+/// Returns the type of the variable in which a hook leaves what the method needs to make its result.
+fn variable(hook: &Hook, method: &Method<'_>, program: &Program) -> Result<Vec<u8>, MakeError> {
+    let result = CsType::new(program, method.class.module, &method.result);
+    let kind = hook.skip.map_or(Kind::Run, |skip| skip.kind);
+    Ok(kind.variable(result, method.class, program)?.signature)
 }
 
 /// Where a method has what it hands over.
 #[derive(Clone, Copy)]
 enum Source {
     Result,
-    /// The result that a hook leaves with its `Break`.
-    Replacement,
     Argument(u16),
 }
 
@@ -253,38 +274,25 @@ fn find_method<'a>(hook: &Hook, program: &'a Program) -> Result<Method<'a>, Hook
     if method.is_runtime_async && hook.skip.is_some() {
         return Err(HookError::RuntimeAsync("skipping"));
     }
-    changed_objects(hook, &method, program)?;
+    // Everything that can be wrong with what the hook makes comes to light here.
+    variable(hook, &method, program)?;
+    call(hook, &method, program, 0, 0)?;
     Ok(method)
 }
 
-/// An object in a struct that a hook can change, with its place there and the signature of its type.
-type ChangedObject = (Source, usize, Vec<u8>);
-
-/// Returns all objects that a hook can change in arguments and results.
-fn changed_objects(
+/// Returns all arguments and results that a hook can change.
+fn changed<'a>(
     hook: &Hook,
-    method: &Method<'_>,
-    program: &Program,
-) -> Result<Vec<ChangedObject>, metadata::Error> {
+    method: &'a Method<'_>,
+    program: &'a Program,
+) -> Vec<(Source, CsType<'a>)> {
     let types = handed_over(hook, method, program);
-    let mut changed: Vec<_> = hook
-        .parameters
-        .iter()
-        .zip(types)
+    let pairs = hook.parameters.iter().zip(types);
+    pairs
         // Only `&mut T` fits without matching.
         .filter(|(parameter, (_, cs_type))| !(parameter.matches)(*cs_type))
         .map(|(_, one)| one)
-        .collect();
-    if hook.skip.is_some_and(|skip| skip.kind == Kind::Value) {
-        let result = CsType::new(program, method.class.module, &method.result);
-        changed.push((Source::Replacement, result));
-    }
-    let mut objects = Vec::new();
-    for (source, cs_type) in changed {
-        let found = cs_type.objects(method.class)?.into_iter();
-        objects.extend(found.map(|(offset, signature)| (source, offset, signature)));
-    }
-    Ok(objects)
+        .collect()
 }
 
 /// Returns what a method hands over to a hook, where the result comes first if there is one.
@@ -325,25 +333,24 @@ fn fits(hook: &Hook, method: &Method<'_>, program: &Program) -> bool {
 
 /// Returns the call of a hook that fits, whose signature ECMA-335 encodes like that of a static method.
 ///
-/// `local` is the index of the variable for the result of the method, if there is one.
+/// `result` is the index of the variable for the result of the method, and `variable` that of the hook's own.
 fn call(
     hook: &Hook,
     method: &Method<'_>,
     program: &Program,
-    local: Option<u16>,
-) -> Result<Call, metadata::Error> {
+    result: u16,
+    variable: u16,
+) -> Result<Call, MakeError> {
     let count = compress_data(hook.parameters.len() as u32 + 1)
         .expect("a function should have fewer parameters than fit into 29 bits");
-    let result = if hook.skip.is_some() {
+    let returned = if hook.skip.is_some() {
         CorElementType::ELEMENT_TYPE_I4
     } else {
         CorElementType::ELEMENT_TYPE_VOID
     };
     let mut signature = vec![0];
     signature.extend(count);
-    signature.push(result.0 as u8);
-    // Only a method that has a result hands one over, which then has its variable.
-    let index = local.unwrap_or_default();
+    signature.push(returned.0 as u8);
     let mut loads = Vec::new();
     let types = handed_over(hook, method, program);
     for (parameter, (source, cs_type)) in hook.parameters.iter().zip(types) {
@@ -358,68 +365,37 @@ fn call(
         match (source, needs_address) {
             (Source::Argument(index), false) => loads.push(Instruction::ldarg(index)),
             (Source::Argument(index), true) => loads.push(Instruction::ldarga(index)),
-            (Source::Result | Source::Replacement, false) => loads.push(Instruction::ldloc(index)),
-            (Source::Result | Source::Replacement, true) => loads.push(Instruction::ldloca(index)),
+            (Source::Result, false) => loads.push(Instruction::ldloc(result)),
+            (Source::Result, true) => loads.push(Instruction::ldloca(result)),
         }
     }
     // Last comes the place for a result from the hook, or null.
     signature.push(CorElementType::ELEMENT_TYPE_I.0 as u8);
     let kind = hook.skip.map_or(Kind::Run, |skip| skip.kind);
-    let place = match kind {
-        Kind::Run | Kind::Nothing => None,
-        Kind::Value | Kind::Object => local,
-        Kind::Text => local.map(|index| index + 1),
-    };
-    loads.push(place.map_or_else(|| Instruction::ldc_i4(0), Instruction::ldloca));
+    loads.push(match kind {
+        Kind::Run | Kind::Nothing => Instruction::ldc_i4(0),
+        _ => Instruction::ldloca(variable),
+    });
     loads.push(Instruction::conv_u());
-    let (module, runtime) = (method.class.module, &program.runtime);
-    let (mut checks, mut replacement) = (Vec::new(), Vec::new());
-    for (source, offset, signature) in changed_objects(hook, method, program)? {
-        let (checks, address) = match source {
-            Source::Argument(index) => (&mut checks, Instruction::ldarga(index)),
-            Source::Result => (&mut checks, Instruction::ldloca(index)),
-            Source::Replacement => (&mut replacement, Instruction::ldloca(index)),
+    let mut checks = Vec::new();
+    for (source, cs_type) in changed(hook, method, program) {
+        let address = match source {
+            Source::Argument(index) => Instruction::ldarga(index),
+            Source::Result => Instruction::ldloca(result),
         };
-        // The JIT knows nothing about an object that it finds like this, so it can't leave out the check.
-        checks.extend([
-            address,
-            Instruction::ldc_i4(offset as i32),
-            Instruction::add(),
-            Instruction::ldind_ref(),
-            Instruction::castclass(module.type_token(runtime, &signature)?),
-            Instruction::pop(),
-        ]);
+        checks.extend(make::checks(&[address], cs_type, method.class, program)?);
     }
-    let skip = match kind {
-        Kind::Run => None,
-        Kind::Nothing => Some(Vec::new()),
-        Kind::Value => {
-            replacement.push(Instruction::ldloc(index));
-            Some(replacement)
-        }
-        Kind::Text => Some(vec![
-            Instruction::ldloc(index + 1),
-            Instruction::ldc_i4((TEXT_LEN * size_of::<u16>()) as i32),
-            Instruction::add(),
-            Instruction::ldc_i4(0),
-            Instruction::ldloc(index + 1),
-            Instruction::ldind_i4(),
-            Instruction::newobj(module.string_constructor(runtime)?),
-        ]),
-        Kind::Object => {
-            let class = module.type_token(runtime, method.result_signature)?;
-            Some(vec![
-                Instruction::ldloc(index),
-                Instruction::castclass(class),
-            ])
-        }
-    };
+    let made = CsType::new(program, method.class.module, &method.result);
+    let address = [Instruction::ldloca(variable)];
+    let made = kind.make(&address, made, method.class, program)?;
+    let module = method.class.module;
+    let signature = module.signature_token(&program.runtime, &signature);
     Ok(Call {
         function: (hook.function)(),
-        signature: module.signature_token(runtime, &signature)?,
+        signature: signature.map_err(metadata::Error::from)?,
         loads,
         checks,
-        skip,
+        skip: hook.skip.map(|_| made),
     })
 }
 

@@ -144,6 +144,20 @@ static class Program
                 Console.WriteLine($"'{Methods.Motto(0)}' {Methods.Motto(1).Replace('\0', '0')} {Methods.Motto(2).Length} {Methods.Motto(3)}");
                 Console.WriteLine($"{Methods.Echo(5)} {Methods.Any(5)} '{Environment.OSVersion.ServicePack}' {Methods.Echoes()}");
                 break;
+            case "new objects":
+                Console.WriteLine($"{Methods.Load("Ned", "text", 1)} {Methods.Newcomer()} {Methods.Loads()}");
+                Console.WriteLine($"{Methods.Make(0)} {Methods.Make(1)} {Methods.Make(2)} {(Methods.Make(3) as List<int>)?.Capacity} {Methods.Make(4)}");
+                Console.WriteLine($"{Methods.Failure("text")?.Message} {Methods.Failure(null)?.InnerException?.Message}");
+                Console.WriteLine($"{Methods.Sizes(0)?.Length} {Methods.Sizes(3)?[2]} {string.Join(' ', Methods.Positions())}");
+                try
+                {
+                    Methods.Make(5);
+                }
+                catch (ArgumentException error)
+                {
+                    Console.WriteLine(error.Message);
+                }
+                break;
             case "generic structs":
                 Console.WriteLine($"{Methods.Half((int?)8)?.ToString() ?? "null"} {Methods.Half(null)?.ToString() ?? "null"} {Methods.Split(0)} {Methods.Split(3)} {Methods.Enter(("Ida", 5))}");
                 break;

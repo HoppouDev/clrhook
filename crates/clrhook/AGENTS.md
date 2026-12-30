@@ -14,6 +14,7 @@ Everything that runs inside the program belongs here, and nothing here knows how
 | `object.rs` | The Rust types for strings, arrays and other objects |
 | `hook.rs` | What `hooks!` makes of a hook, and what surrounds its call |
 | `com.rs` | The COM objects by which the runtime enters the library |
+| `make.rs` | Making C# values of what a hook returns |
 | `install.rs` | Checking the hooks and changing the methods |
 | `layout.rs` | Looking up declared classes and structs with their fields |
 | `metadata.rs` | Finding classes, methods and fields by name |
@@ -44,11 +45,14 @@ Each type also gets to `prepare` itself, for which `value!` structs compare thei
 All mistakes are collected before the attach fails.
 Then the installation adds the call to a copy of the method's code: the arguments, the address of the function and a `calli` with its signature.
 After the call of a hook that can skip, the method returns unless the hook says `Flow::Run`.
-Every hook gets one more argument at the end, the place where it writes the result for the caller, which is null if there is none.
+Every hook gets one more argument at the end, the address of its own local variable for what the method needs to make the result, or null if there is none.
 An object from there passes a `castclass` before the method returns it, because Rust can't check interfaces and generic classes.
 So do all objects in a struct that a hook can change, for which the method reads them back by their places right after the hook.
 Only structs on the stack can be changed with objects in them, because the garbage collector has to know of every object that is written elsewhere.
-For a new string, the hook leaves the address of its text there and the method calls the constructor, because only .NET code may make objects.
+Only .NET code may make objects, so for a new one the method calls the constructor with what the hook has left.
+That can include objects, which the garbage collector has to find there, so the variable is a `ValueTuple` of the first input and one of the others.
+Its order in memory is up to the runtime, and the attach stores the place of each input for the hook.
+For a new string or array, the hook leaves the address of a copy, and the method makes an object of that length and calls back into Rust to fill it.
 An `after` hook is called before every `ret`.
 The result waits in a new local variable meanwhile, because nothing on the stack has an address, and the method returns what is in there after the hooks.
 The default managed calling convention of that `calli` equals the C calling convention for the types in use, and doesn't tell the garbage collector that it may run.

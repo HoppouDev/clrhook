@@ -17,7 +17,7 @@ pub(crate) const STRING_LEN: usize = 8;
 pub(crate) const STRING_TEXT: usize = 12;
 /// Where an array has its length and its first element, counted in bytes from its start.
 const ARRAY_LEN: usize = 8;
-const ARRAY_ELEMENTS: usize = 16;
+pub(crate) const ARRAY_ELEMENTS: usize = 16;
 /// Where a class has its base class, counted in bytes from its start.
 const BASE_CLASS: usize = 16;
 /// The type of an object in the signature of a call.

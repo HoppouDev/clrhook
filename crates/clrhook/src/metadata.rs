@@ -26,9 +26,6 @@ const TYPE_SPEC: u8 = 0x1b;
 /// The flag of the methods that .NET 11 calls runtime-async.
 const RUNTIME_ASYNC: u32 = 0x2000;
 
-/// The signature of `String(char*, int, int)`, which is a method of an object with three parameters and no result.
-const STRING_CONSTRUCTOR: &[u8] = &[0x20, 3, 0x01, 0x0f, 0x03, 0x08, 0x08];
-
 /// The built-in types by their number in ECMA-335, with their C# keywords and their classes.
 const KEYWORDS: [(u8, &str, &str); 17] = [
     (0x01, "void", "System.Void"),
@@ -59,8 +56,6 @@ pub(crate) enum Error {
     Signature(#[from] clr_profiler_il::Error),
     #[error("clrhook doesn't know how this version of .NET keeps classes")]
     Classes,
-    #[error("the assembly doesn't say where it has its strings from")]
-    NoCore,
     #[error("the method has no access to the class {0}, so hooks can't put anything there")]
     Hidden(String),
     #[error("there is no class for the type {0}, or several assemblies have one")]
@@ -126,6 +121,7 @@ pub(crate) struct Method<'a> {
     pub(crate) result: TypeSignature,
     /// The bytes of the result's type in the signature, without modifiers.
     pub(crate) result_signature: &'a [u8],
+    attributes: u32,
     /// Whether the code returns what is in the task that the method returns.
     pub(crate) is_runtime_async: bool,
 }
@@ -204,7 +200,8 @@ impl Program {
         })
     }
 
-    fn find_argument(&self, name: &str) -> Result<Argument<'_>, ClassError> {
+    /// Finds a type by its name, which can also be a keyword or that of an array.
+    pub(crate) fn find_argument(&self, name: &str) -> Result<Argument<'_>, ClassError> {
         if let Some(element) = name.strip_suffix("[]") {
             let element = self.find_argument(element)?;
             return Ok(Argument {
@@ -280,6 +277,18 @@ impl Program {
         .any(|class| class == other)
     }
 
+    /// Returns where a struct from the runtime has a field.
+    pub(crate) fn place(&self, class: ClassID, name: &str) -> Result<usize, Error> {
+        let module = self.find("System.Object")?.module;
+        for field in offsets(&self.runtime, class)?.1 {
+            let field = module.field(&field)?;
+            if field.name == name {
+                return Ok(field.offset);
+            }
+        }
+        Err(Error::Classes)
+    }
+
     /// Returns how the objects of a class look in memory, for which the program loads it.
     ///
     /// Only threads after [`enter`](crate::runtime::enter) may load one, or else the program crashes.
@@ -322,6 +331,21 @@ impl Program {
             id = base;
         }
         Ok(layout)
+    }
+}
+
+impl<'a> Argument<'a> {
+    pub(crate) fn cs_type<'b>(&'b self, program: &'b Program) -> CsType<'b> {
+        CsType::with_types(program, self.module, &self.signature, &self.types)
+    }
+
+    /// Returns a type that a method of this class mentions.
+    pub(crate) fn parameter<'b>(
+        &'b self,
+        program: &'b Program,
+        signature: &'b TypeSignature,
+    ) -> CsType<'b> {
+        CsType::with_types(program, self.module, signature, &self.types)
     }
 }
 
@@ -489,7 +513,7 @@ impl Module {
         &self,
         runtime: &ICorProfilerInfo10,
         locals: Token,
-        added: &[&[u8]],
+        added: &[Vec<u8>],
     ) -> Result<(u16, Token), Error> {
         let invalid = || clr_profiler_il::Error::from(ErrorKind::InvalidSignature);
         let kind = CorCallingConvention::IMAGE_CEE_CS_CALLCONV_LOCAL_SIG.bits();
@@ -568,53 +592,24 @@ impl Module {
         Ok(Token::from_raw(token))
     }
 
-    /// Returns a token for the constructor of a string from its text, a start and a length.
-    pub(crate) fn string_constructor(&self, runtime: &ICorProfilerInfo10) -> Result<Token, Error> {
+    /// Returns a token for a constructor of the class behind another token.
+    fn constructor(
+        &self,
+        runtime: &ICorProfilerInfo10,
+        class: Token,
+        signature: &[u8],
+    ) -> Result<Token, CallError> {
         let emit: IMetaDataEmit = open_metadata(runtime, self.id, CorOpenFlags::ofWrite)?;
-        let string = match self.find("System.String") {
-            Some(class) => class.token,
-            None => {
-                let (scope, name) = (self.core_scope()?, to_utf16("System.String"));
-                let mut token = 0;
-                // SAFETY: The name ends with a null, and there is room for the token.
-                check("DefineTypeRefByName", unsafe {
-                    emit.DefineTypeRefByName(scope, name.as_ptr(), &mut token)
-                })?;
-                token
-            }
-        };
         let (name, mut token) = (to_utf16(".ctor"), 0);
-        let len = STRING_CONSTRUCTOR.len() as ULONG;
+        let len = signature.len() as ULONG;
         // SAFETY: The name ends with a null, the signature has this length, and there is room for the token.
         check("DefineMemberRef", unsafe {
-            let signature = STRING_CONSTRUCTOR.as_ptr();
-            emit.DefineMemberRef(string, name.as_ptr(), signature, len, &mut token)
+            let signature = signature.as_ptr();
+            emit.DefineMemberRef(class.as_raw(), name.as_ptr(), signature, len, &mut token)
         })?;
         // SAFETY: The module is from the runtime, and nothing else changes its metadata meanwhile.
         check("ApplyMetaData", unsafe { runtime.ApplyMetaData(self.id) })?;
         Ok(Token::from_raw(token))
-    }
-
-    /// Returns the assembly in which the module finds the base class of everything, and so also strings.
-    fn core_scope(&self) -> Result<mdToken, Error> {
-        let types = self.tokens("EnumTypeRefs", |list, token, count| {
-            // SAFETY: There is room for one type and the count.
-            unsafe { self.import.EnumTypeRefs(list, token, 1, count) }
-        })?;
-        for token in types {
-            let mut scope = 0;
-            let name = read_name("GetTypeRefProps", |name, len| {
-                // SAFETY: The buffer has this length, and there is room for the scope.
-                unsafe {
-                    self.import
-                        .GetTypeRefProps(token, &mut scope, name, len, ptr::null_mut())
-                }
-            })?;
-            if matches!(&*name, "System.Object" | "System.ValueType") {
-                return Ok(scope);
-            }
-        }
-        Err(Error::NoCore)
     }
 
     /// Collects the tokens that `next` puts into its second argument, until it counts none.
@@ -694,6 +689,7 @@ impl<'a> Class<'a> {
             parameters,
             result: signature.return_type,
             result_signature,
+            attributes,
             is_runtime_async: flags & RUNTIME_ASYNC != 0,
         })
     }
@@ -729,6 +725,27 @@ impl<'a> Class<'a> {
         Ok(attributes & CorTypeAttr::tdInterface.bits() != 0)
     }
 
+    /// Returns whether .NET code makes objects of it with a constructor and nothing else.
+    pub(crate) fn has_constructor(self) -> Result<bool, CallError> {
+        let is_abstract = self.props()?.0 & CorTypeAttr::tdAbstract.bits() != 0;
+        let is_delegate = self.base()?.as_deref() == Some("System.MulticastDelegate");
+        Ok(!is_abstract && !is_delegate && !self.is_struct()?)
+    }
+
+    /// Returns a token for the class in the code of another one.
+    pub(crate) fn token_for(self, user: Self, program: &Program) -> Result<Token, CallError> {
+        if self.module == user.module {
+            Ok(Token::from_raw(self.token))
+        } else {
+            user.module.import(&program.runtime, self)
+        }
+    }
+
+    /// Returns the classes around it, after itself.
+    fn enclosing(self) -> impl Iterator<Item = Self> {
+        iter::successors(Some(self), |class| class.outer())
+    }
+
     /// Returns whether code of another class can use it, where a protected one counts as private.
     fn is_visible_to(self, user: Self) -> Result<bool, CallError> {
         let kind = CorTypeAttr::tdVisibilityMask.bits() & self.props()?.0;
@@ -736,7 +753,7 @@ impl<'a> Class<'a> {
         let Some(outer) = self.outer() else {
             return Ok(is_here || kind == CorTypeAttr::tdPublic.bits());
         };
-        if iter::successors(Some(user), |class| class.outer()).any(|class| class == outer) {
+        if user.enclosing().any(|class| class == outer) {
             return Ok(true);
         }
         let assembly = [
@@ -811,7 +828,7 @@ impl<'a> Class<'a> {
     }
 
     /// Makes the program load the class with these types, and returns the ID that it has from then on.
-    fn load(
+    pub(crate) fn load(
         self,
         runtime: &ICorProfilerInfo10,
         arguments: &[ClassID],
@@ -857,6 +874,47 @@ impl<'a> Method<'a> {
         })?;
         // SAFETY: The call has returned the code with its length, which lives as long as the module.
         Ok(unsafe { slice::from_raw_parts(code, len as usize) })
+    }
+
+    /// Returns whether code of another class can call it, where a protected one counts as private.
+    pub(crate) fn is_visible_to(&self, user: Class<'_>) -> bool {
+        let kind = self.attributes & CorMethodAttr::mdMemberAccessMask.bits();
+        let assembly = [
+            CorMethodAttr::mdAssem.bits(),
+            CorMethodAttr::mdFamORAssem.bits(),
+        ];
+        kind == CorMethodAttr::mdPublic.bits()
+            || self.class.module == user.module && assembly.contains(&kind)
+            || user.enclosing().any(|class| class == self.class)
+    }
+
+    /// Returns a token for this constructor of a type in the code of another class.
+    pub(crate) fn token_for(
+        &self,
+        made: CsType<'_>,
+        user: Class<'_>,
+        program: &Program,
+    ) -> Result<Token, Error> {
+        let is_generic = matches!(made.signature, TypeSignature::GenericInstance { .. });
+        if !is_generic && self.class.module == user.module {
+            return Ok(Token::from_raw(self.token));
+        }
+        let runtime = &program.runtime;
+        let class = if is_generic {
+            user.module.type_token(runtime, &made.encode(user)?)?
+        } else {
+            self.class.token_for(user, program)?
+        };
+        let invalid = || clr_profiler_il::Error::from(ErrorKind::InvalidSignature);
+        let parameters = &self.parameters[1..];
+        let mut signature = vec![CorCallingConvention::IMAGE_CEE_CS_CALLCONV_HASTHIS.bits()];
+        signature.extend(compress_data(parameters.len() as u32).ok_or_else(invalid)?);
+        signature.push(CorElementType::ELEMENT_TYPE_VOID.0 as u8);
+        for parameter in parameters {
+            // Each `T` stays one, because the class says what it is.
+            signature.extend(CsType::new(program, self.class.module, parameter).encode(user)?);
+        }
+        Ok(user.module.constructor(runtime, class, &signature)?)
     }
 }
 
@@ -932,7 +990,7 @@ impl<'a> CsType<'a> {
     }
 
     /// Returns the class of a struct together with its types.
-    fn instance(self) -> Result<Instance<'a>, Error> {
+    pub(crate) fn instance(self) -> Result<Instance<'a>, Error> {
         let arguments = match self.signature {
             TypeSignature::GenericInstance { arguments, .. } => &arguments[..],
             _ => &[],
@@ -959,7 +1017,7 @@ impl<'a> CsType<'a> {
     }
 
     /// Makes the program load the class of the type, and returns its ID.
-    fn load(self) -> Result<ClassID, Error> {
+    pub(crate) fn load(self) -> Result<ClassID, Error> {
         let program = self.program;
         match self.signature {
             TypeSignature::Class { .. } | TypeSignature::GenericInstance { .. } => {
@@ -1010,7 +1068,7 @@ impl<'a> CsType<'a> {
                 token
             } else {
                 let class = class.ok_or_else(|| Error::Unknown(self.describe()))?;
-                user.module.import(&self.program.runtime, class)?
+                class.token_for(user, self.program)?
             };
             let kind = if value_type {
                 CorElementType::ELEMENT_TYPE_VALUETYPE
@@ -1148,6 +1206,18 @@ impl<'a> CsType<'a> {
             && classes
                 .into_iter()
                 .any(|one| !one.is_struct().unwrap_or(true) && (is_open || related(one)))
+    }
+
+    /// Returns whether a new object of the class with this name can be of this type.
+    #[must_use]
+    pub fn takes(self, name: &str) -> bool {
+        let classes = self.program.find_all(split_arguments(name).0);
+        let takes = |own: Class<'a>| {
+            let mut classes = classes.iter();
+            own.is_interface().unwrap_or(false)
+                || classes.any(|one| self.program.inherits(*one, own))
+        };
+        self.is_object() && self.class().map_or(self.keyword() == Some("object"), takes)
     }
 
     /// Returns whether it can lead to an object of the class, or to the struct, with this full name.

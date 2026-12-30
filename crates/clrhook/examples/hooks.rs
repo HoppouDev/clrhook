@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use clrhook::{Flow, Object, Str, class, hooks, value};
+use clrhook::{Flow, Object, Str, class, hooks, new, value};
 
 value! {
     struct Vector3 = "System.Numerics.Vector3" {
@@ -181,6 +181,82 @@ fn describe(hit: Hit) -> String {
 
 /// Counts the calls that have read changing objects.
 static CHECKS: AtomicU32 = AtomicU32::new(0);
+
+value! {
+    struct Tag<'call> = "System.ValueTuple`2<System.Nullable`1<int>, string>" {
+        text = "Item2": Option<Str<'call>>,
+        number = "Item1": MaybeInt,
+    }
+}
+
+new! {
+    struct NewLoad<'call> = "MyApp.Load" {
+        label: String,
+        count: i32,
+        owner: Option<Object<'call>>,
+        sizes: Vec<i32>,
+        pair: Tag<'call>,
+        color: u8,
+        open: bool,
+        weight: f64,
+        inner: NewInnerLoad<'call>,
+    }
+}
+
+new! {
+    struct NewInnerLoad<'call> = "MyApp.Load" {
+        label: Option<Str<'call>>,
+        count: i32,
+        owner: Option<Object<'call>>,
+        sizes: Vec<i32>,
+        pair: Tag<'call>,
+        color: u8,
+        open: bool,
+        weight: f64,
+        inner: Option<Object<'call>>,
+    }
+}
+
+new! {
+    struct NewLabel = "MyApp.Load" {
+        label: String,
+    }
+}
+
+new! {
+    struct NewPlayer = "MyApp.Player" {
+        name: String,
+    }
+}
+
+new! {
+    struct Nothing = "System.Object" {}
+}
+
+new! {
+    struct NewList = "System.Collections.Generic.List`1<int>" {
+        capacity: i32,
+    }
+}
+
+new! {
+    struct NewBox = "MyApp.Box`1<string>" {
+        value: String,
+    }
+}
+
+new! {
+    struct NewError = "System.InvalidOperationException" {
+        message: String,
+        inner: NewCause,
+    }
+}
+
+new! {
+    struct NewCause = "System.FormatException" {
+        message: String,
+    }
+}
 
 hooks! {
     #[expect(clippy::too_many_arguments, reason = "the method has as many")]
@@ -510,6 +586,72 @@ hooks! {
         _pack: Str, _system: Object,
     ) -> ControlFlow<String> {
         ControlFlow::Break("from Rust".to_owned())
+    }
+
+    "MyApp.Methods:Load" => fn on_load(owner: Object, text: Option<Str>, number: i32) -> ControlFlow<NewLoad> {
+        ControlFlow::Break(NewLoad {
+            label: "load".to_owned(),
+            count: number,
+            owner: Some(owner),
+            sizes: vec![number],
+            pair: Tag { text: None, number: MaybeInt { has_value: 1, value: number } },
+            color: 200,
+            open: true,
+            weight: 0.5,
+            inner: NewInnerLoad {
+                label: None,
+                count: number,
+                owner: None,
+                sizes: Vec::new(),
+                pair: Tag { text, number: MaybeInt { has_value: 0, value: 0 } },
+                color: 0,
+                open: false,
+                weight: 1.0,
+                inner: None,
+            },
+        })
+    }
+
+    "MyApp.Methods:Make" => fn on_make(number: i32) -> ControlFlow<Nothing> {
+        if number == 0 { ControlFlow::Break(Nothing {}) } else { ControlFlow::Continue(()) }
+    }
+
+    "MyApp.Methods:Make" => fn on_make_text(number: i32) -> ControlFlow<String> {
+        if number == 1 { ControlFlow::Break("text".to_owned()) } else { ControlFlow::Continue(()) }
+    }
+
+    "MyApp.Methods:Make" => fn on_make_list(number: i32) -> ControlFlow<NewList> {
+        if number == 3 { ControlFlow::Break(NewList { capacity: 5 }) } else { ControlFlow::Continue(()) }
+    }
+
+    after "MyApp.Methods:Make" => fn after_make(_made: Option<Object>, number: i32) -> ControlFlow<NewLabel> {
+        match number {
+            2 => ControlFlow::Break(NewLabel { label: "late".to_owned() }),
+            5 => ControlFlow::Break(NewLabel { label: String::new() }),
+            _ => ControlFlow::Continue(()),
+        }
+    }
+
+    after "MyApp.Methods:Make" => fn after_make_box(_made: Option<Object>, _number: i32) -> ControlFlow<NewBox> {
+        ControlFlow::Break(NewBox { value: "boxed".to_owned() })
+    }
+
+    "MyApp.Methods:Failure" => fn on_failure(text: Option<Str>) -> ControlFlow<NewError> {
+        let message = text.map_or("none".to_owned(), |text| text.to_string());
+        ControlFlow::Break(NewError { message, inner: NewCause { message: "cause".to_owned() } })
+    }
+
+    "MyApp.Methods:Sizes" => fn on_sizes(count: i32) -> ControlFlow<Vec<i32>> {
+        ControlFlow::Break((1..=count).collect())
+    }
+
+    after "MyApp.Methods:Positions" => fn after_positions(positions: &[Position]) -> ControlFlow<Vec<Position>> {
+        assert!(positions.is_empty());
+        ControlFlow::Break(vec![Position { layer: 1, x: 2.5, y: 3 }, Position { layer: 4, x: 5.5, y: 6 }])
+    }
+
+    "MyApp.Methods:Newcomer" => fn on_newcomer() -> ControlFlow<NewPlayer> {
+        ControlFlow::Break(NewPlayer { name: "Neo".to_owned() })
     }
 
     after "MyApp.Methods:Half" => fn after_half_maybe(half: &mut MaybeInt, number: MaybeInt) {

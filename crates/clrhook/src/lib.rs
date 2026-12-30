@@ -12,6 +12,7 @@ mod hook;
 mod install;
 mod layout;
 mod macros;
+mod make;
 mod metadata;
 mod object;
 mod report;
@@ -19,6 +20,7 @@ mod runtime;
 mod types;
 
 pub use hook::Flow;
+pub use make::Made;
 pub use object::{Object, Reference, Str};
 pub use types::{Changeable, Element, Type, Value};
 
@@ -28,8 +30,9 @@ pub mod private {
     pub use clr_profiler_sys::GUID;
 
     pub use crate::com::class_object;
-    pub use crate::hook::{Hook, Kind, Outcome, Parameter, Skip, run};
+    pub use crate::hook::{Hook, Outcome, Parameter, Skip, run};
     pub use crate::layout::{Declaration, Field, Layouts, View};
+    pub use crate::make::{Constructor, Input, Kind};
     pub use crate::metadata::CsType;
     pub use crate::object::OBJECT;
     pub use crate::types::{ADDRESS, Returned, Returns, Scope};

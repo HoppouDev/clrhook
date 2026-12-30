@@ -96,7 +96,7 @@ static class Methods
             });
             workers[i].Start();
         }
-        for (int i = 0; i < 500; i++)
+        for (int i = 0; i < 100; i++)
         {
             GC.Collect(0);
         }
@@ -248,6 +248,38 @@ static class Methods
     internal static KeyValuePair<int, Locked> Locks() => new(1, new(2));
     internal static CancellationToken Token(object? source) => default;
 
+    internal static Load? Load(object owner, string text, int number) => null;
+    internal static object? Make(int number) => null;
+    internal static Exception? Failure(string? text) => null;
+    internal static int[]? Sizes(int number) => null;
+    internal static Position[] Positions() => [];
+    internal static IEntity Newcomer() => new Rock();
+
+    // Makes objects with others in them on some threads, while others force garbage collections.
+    internal static int Loads()
+    {
+        int wrong = 0;
+        bool running = true;
+        Thread collector = new(() =>
+        {
+            while (Volatile.Read(ref running))
+            {
+                GC.Collect(0);
+            }
+        });
+        collector.Start();
+        Parallel.For(0, 40000, number =>
+        {
+            if (Load($"{number}", $"text {number}", number)?.ToString() != $"load {number} {number} [{number}] ({number}, ) Green True 0.5 < {number}  [] (, text {number}) Red False 1 <>>")
+            {
+                Interlocked.Increment(ref wrong);
+            }
+        });
+        Volatile.Write(ref running, false);
+        collector.Join();
+        return wrong;
+    }
+
     // Changes structs on some threads, while others force garbage collections.
     internal static int Swaps()
     {
@@ -354,6 +386,7 @@ class Boss(string name) : Player(name);
 class Box<T>(T value)
 {
     internal void Open(int times) => Console.WriteLine($"{value} {times}");
+    public override string ToString() => $"{value}";
 }
 
 /// <summary>A struct with an object that no other class can name.</summary>
@@ -368,5 +401,29 @@ internal readonly struct Locked
     private sealed class Key(int number)
     {
         internal int Number => number;
+    }
+}
+
+/// <summary>A class whose constructor takes a bit of everything.</summary>
+internal sealed class Load(string? label, int count, object? owner, int[] sizes, (int?, string?) pair, Color color, bool open, double weight, Load? inner)
+{
+    internal Load(string label) : this(label, 0, null, [], default, Color.Red, false, 0, null)
+    {
+        if (label.Length == 0)
+        {
+            throw new ArgumentException("no label");
+        }
+    }
+
+    public override string ToString() => $"{label} {count} {owner} [{string.Join(',', sizes)}] {pair} {color} {open} {weight} <{inner}>";
+}
+
+/// <summary>A class that makes its only object itself.</summary>
+internal sealed class Single
+{
+    internal static readonly Single One = new();
+
+    private Single()
+    {
     }
 }

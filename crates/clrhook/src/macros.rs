@@ -382,3 +382,101 @@ macro_rules! value {
         }
     };
 }
+
+/// Declares a Rust type for new objects of a C# class.
+///
+/// It has what a constructor of the class takes, in the same order but with any names.
+/// Their types pick the constructor, as those of a hook pick the overload.
+///
+/// ```
+/// use std::ops::ControlFlow;
+///
+/// use clrhook::{Object, hooks, new};
+///
+/// new! {
+///     struct NewPlayer = "MyApp.Player" {
+///         name: String,
+///         health: i32,
+///     }
+/// }
+///
+/// hooks! {
+///     "MyApp.Game:Spawn" => fn on_spawn(_game: Object) -> ControlFlow<NewPlayer> {
+///         ControlFlow::Break(NewPlayer { name: "Ann".to_owned(), health: 100 })
+///     }
+/// }
+/// ```
+///
+/// The method calls the constructor after the hook, so whatever that throws goes to the caller of the method.
+///
+/// A constructor can also take objects that the hook has, for which the type needs a lifetime.
+/// Another type from `new!` makes the object first that the constructor takes:
+///
+/// ```
+/// use clrhook::{Object, new};
+///
+/// new! {
+///     struct NewWeapon = "MyApp.Weapon" {
+///         damages: Vec<i32>,
+///     }
+/// }
+///
+/// new! {
+///     struct NewHit<'call> = "MyApp.Hit" {
+///         source: Option<Object<'call>>,
+///         weapon: NewWeapon,
+///     }
+/// }
+/// ```
+#[macro_export]
+macro_rules! new {
+    (
+        $(#[$attribute:meta])*
+        $visibility:vis struct $name:ident $(<$lifetime:lifetime>)? = $class:literal {
+            $($(#[$input_attribute:meta])* $input:ident: $type:ty),* $(,)?
+        }
+    ) => {
+        $(#[$attribute])*
+        #[derive(Clone, Debug)]
+        $visibility struct $name $(<$lifetime>)? {
+            $($(#[$input_attribute])* pub $input: $type,)*
+        }
+
+        const _: () = {
+            use ::core::sync::atomic::{AtomicUsize as __Place, Ordering as __Ordering};
+
+            const __NAMES: &[&str] = &[$(::core::stringify!($input)),*];
+            static __PLACES: [__Place; __NAMES.len()] =
+                [const { __Place::new(0) }; __NAMES.len()];
+
+            // SAFETY: Each input goes where the attach has put it, and does the same for itself.
+            unsafe impl $(<$lifetime>)? $crate::Made for $name $(<$lifetime>)? {
+                const KIND: $crate::private::Kind =
+                    $crate::private::Kind::New(&$crate::private::Constructor {
+                        class: $class,
+                        inputs: &[$(
+                            $crate::private::Input::new::<$type>(::core::stringify!($type))
+                        ),*],
+                        places: || &__PLACES,
+                    });
+
+                fn matches(cs_type: $crate::private::CsType<'_>) -> bool {
+                    cs_type.takes($class)
+                }
+
+                fn prepare(_layouts: &mut $crate::private::Layouts<'_>) {
+                    $(<$type as $crate::Made>::prepare(_layouts);)*
+                }
+
+                unsafe fn write(self, _place: *mut ()) {
+                    let mut _places = __PLACES.iter().map(|one| one.load(__Ordering::Relaxed));
+                    $(
+                        let place = _place.wrapping_byte_add(_places.next().unwrap_or_default());
+                        // SAFETY: The caller guarantees the variable, which has the input there.
+                        unsafe { $crate::Made::write(self.$input, place) };
+                    )*
+                }
+            }
+        };
+    };
+}

@@ -542,6 +542,22 @@ fn makes_new_strings_during_garbage_collections() {
 }
 
 #[test]
+fn makes_new_objects_during_garbage_collections() {
+    check_change(
+        "new objects",
+        &[" a rock 40000", "    ", " ", "  "],
+        &[
+            "hook: a new player",
+            "load 1 Ned [1] (1, ) Green True 0.5 < 1  [] (, text) Red False 1 <>> Neo 0",
+            "System.Object text late 0  [] (, ) Red False 0 <> 5 boxed",
+            "text cause",
+            "0 3 (1 2.5 3) (4 5.5 6)",
+            "no label",
+        ],
+    );
+}
+
+#[test]
 fn changes_results_that_are_generic_structs() {
     check_change(
         "generic structs",
@@ -682,6 +698,15 @@ fn lists_every_mistake_and_takes_the_corrected_library() {
                 "MyApp.Methods:Divide: the hook takes (i64, i32), but after the method it takes (int, int) and can only change the result",
                 "MyApp.Methods:Loop: the hook takes (&mut i32), but after the method it takes (int) and can only change the result",
                 "MyApp.Methods:NameOf: the hook takes (&mut i32, Object), but after the method it takes (string, MyApp.Player) and can only change the result",
+                "MyApp.Methods:Make: MyApp.Player has no constructor that takes (i32), but one that takes (string)",
+                "MyApp.Methods:Make: several constructors of System.Text.StringBuilder fit: (string) or (System.Text.StringBuilder)",
+                "MyApp.Methods:Make: MyApp.Entity is abstract, static, an interface, a delegate or a struct, so `new!` can't make one",
+                "MyApp.Methods:Make: System.Action is abstract, static, an interface, a delegate or a struct, so `new!` can't make one",
+                "MyApp.Methods:Make: the method has no access to the constructor of MyApp.Single",
+                "MyApp.Methods:Make: System.Collections.Generic.List`1 is generic, so add its types, as in `System.Collections.Generic.List`1<int>`",
+                "MyApp.Methods:Make: the program has loaded no assembly with the class MyApp.Nowhere",
+                "MyApp.Methods:Load: the hook returns ControlFlow<NewRock>, which isn't possible for a method that returns MyApp.Load",
+                "MyApp.Methods:Sizes: the hook returns ControlFlow<Vec<u32>>, which isn't possible for a method that returns int[]",
                 "System.ValueTuple`2<byte, double>: the field Item2 is of the type double, not f32",
                 "System.ValueTuple`2<System.Nullable`1<int>, int>: it takes 16 bytes in C# and 12 in Rust, so put `#[repr(align(8))]` in front of it",
                 "System.Nullable`1: System.Nullable`1 is generic, so add its types, as in `System.Nullable`1<int>`",

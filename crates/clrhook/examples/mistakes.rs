@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::ops::ControlFlow;
 
-use clrhook::{Flow, Object, Str, class, hooks, value};
+use clrhook::{Flow, Object, Str, class, hooks, new, value};
 
 value! {
     struct Vector3 = "System.Numerics.Vector3" {
@@ -138,6 +138,45 @@ class! {
     struct Generic = "MyApp.Thing`1" {}
 }
 
+new! {
+    struct NoConstructor = "MyApp.Player" {
+        name: i32,
+    }
+}
+
+new! {
+    struct ManyConstructors<'call> = "System.Text.StringBuilder" {
+        text: Option<Object<'call>>,
+    }
+}
+
+new! {
+    struct Abstract = "MyApp.Entity" {}
+}
+
+new! {
+    struct Delegate<'call> = "System.Action" {
+        object: Option<Object<'call>>,
+        method: usize,
+    }
+}
+
+new! {
+    struct Single = "MyApp.Single" {}
+}
+
+new! {
+    struct NoTypes = "System.Collections.Generic.List`1" {}
+}
+
+new! {
+    struct Nowhere = "MyApp.Nowhere" {}
+}
+
+new! {
+    struct NewRock = "MyApp.Rock" {}
+}
+
 hooks! {
     "MyApp.Methods.Pick" => fn no_colon(_number: i32) {}
     "MyApp.Nobody:Pick" => fn no_class(_number: i32) {}
@@ -203,5 +242,32 @@ hooks! {
     after "MyApp.Methods:Loop" => fn too_late(_count: &mut i32) {}
     after "MyApp.Methods:NameOf" => fn no_value(_name: &mut i32, _player: Object) {}
     after "MyApp.Methods:Wait" => fn no_task(_task: Object, _number: i32) {}
+    "MyApp.Methods:Make" => fn no_constructor(_number: i32) -> ControlFlow<NoConstructor> {
+        ControlFlow::Break(NoConstructor { name: 1 })
+    }
+    "MyApp.Methods:Make" => fn many_constructors(_number: i32) -> ControlFlow<ManyConstructors> {
+        ControlFlow::Break(ManyConstructors { text: None })
+    }
+    "MyApp.Methods:Make" => fn no_objects(_number: i32) -> ControlFlow<Abstract> {
+        ControlFlow::Break(Abstract {})
+    }
+    "MyApp.Methods:Make" => fn no_delegate(_number: i32) -> ControlFlow<Delegate> {
+        ControlFlow::Break(Delegate { object: None, method: 0 })
+    }
+    "MyApp.Methods:Make" => fn hidden_constructor(_number: i32) -> ControlFlow<Single> {
+        ControlFlow::Break(Single {})
+    }
+    "MyApp.Methods:Make" => fn no_types(_number: i32) -> ControlFlow<NoTypes> {
+        ControlFlow::Break(NoTypes {})
+    }
+    "MyApp.Methods:Make" => fn no_class_to_make(_number: i32) -> ControlFlow<Nowhere> {
+        ControlFlow::Break(Nowhere {})
+    }
+    "MyApp.Methods:Load" => fn other_class(_owner: Object, _text: Str, _number: i32) -> ControlFlow<NewRock> {
+        ControlFlow::Break(NewRock {})
+    }
+    "MyApp.Methods:Sizes" => fn other_elements(_number: i32) -> ControlFlow<Vec<u32>> {
+        ControlFlow::Break(Vec::new())
+    }
     "MyApp.Methods:Loop" => fn no_mistake(_count: i32) {}
 }

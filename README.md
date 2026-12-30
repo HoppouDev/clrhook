@@ -261,6 +261,27 @@ It needs the lifetime only if there is an object in it that the hook has.
 A constructor can also take a new object, for which the field has another type from `new!`.
 The method calls the constructor after the hook, so its caller gets any exception from there.
 
+For a struct with new objects in it, `new!` declares all fields in any order, with the same names as `value!` would have:
+
+```rust
+use std::ops::ControlFlow;
+
+use clrhook::{Object, hooks, new};
+
+new! {
+    struct NewEntry = "System.ValueTuple`2<string, int>" {
+        name = "Item1": String,
+        score = "Item2": i32,
+    }
+}
+
+hooks! {
+    "MyApp.Game:GetBest" => fn on_best(_game: Object) -> ControlFlow<NewEntry> {
+        ControlFlow::Break(NewEntry { name: "Ann".to_owned(), score: 100 })
+    }
+}
+```
+
 An `after` hook can't change the arguments, and it doesn't run when the method ends with an exception.
 
 An `async` method returns its task as soon as it has to wait, so its `after` hooks run before the work is done.
@@ -308,7 +329,7 @@ You can then attach the corrected library.
 - Fields can only be read, and only if they aren't static and their class isn't generic.
 - Structs with objects in them can only be changed as an argument or result, and not behind a `ref`.
   The method also needs access to the classes of these objects, so none of them can be private to another class.
-- Hooks can make new objects only as a result, and not for an argument or a field of a struct.
+- Hooks can make new objects only as a result or in one, and not for an argument.
   They need a constructor that the method has access to, and can't be delegates or arrays with objects in them.
 - `after async` needs a method that is `async` itself and has a value in its task, and not one that passes on the task of another.
 - `after` without `async` isn't possible for the runtime-async methods of .NET 11 and for methods with tail calls, which F# makes.

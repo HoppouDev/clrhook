@@ -159,6 +159,11 @@ static class Program
                     Console.WriteLine(error.Message);
                 }
                 break;
+            case "new structs":
+                Player may = new("May");
+                Console.WriteLine($"{News.Entry(3)} {News.Ship(may, 4)} {News.Wrap(5)}");
+                Console.WriteLine(News.CountWrong(one => $"{News.Ship(may, one)}" == $"True <late 0  [] (, ) Red False 0 <>> 7 note {one} (1 2 3) [{one}] (entry {one}, {one}) May"));
+                break;
             case "generic structs":
                 Console.WriteLine($"{Methods.Half((int?)8)?.ToString() ?? "null"} {Methods.Half(null)?.ToString() ?? "null"} {Methods.Split(0)} {Methods.Split(3)} {Methods.Enter(("Ida", 5))}");
                 break;

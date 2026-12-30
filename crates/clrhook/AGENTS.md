@@ -53,6 +53,7 @@ Only structs on the stack can be changed with objects in them, because the garba
 Only .NET code may make objects, so for a new one the method calls the constructor with what the hook has left.
 That can include objects, which the garbage collector has to find there, so the variable is a `ValueTuple` of the first input and one of the others.
 Its order in memory is up to the runtime, and the attach stores the place of each input for the hook.
+A new struct also has a place in that variable, where the method fills it field by field, because not every struct has a constructor for that.
 For a new string or array, the hook leaves the address of a copy, and the method makes an object of that length and calls back into Rust to fill it.
 An `after` hook is called before every `ret`.
 The result waits in a new local variable meanwhile, because nothing on the stack has an address, and the method returns what is in there after the hooks.

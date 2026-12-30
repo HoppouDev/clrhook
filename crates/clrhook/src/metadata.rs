@@ -1312,7 +1312,7 @@ impl<'a> CsType<'a> {
                 .any(|one| !one.is_struct().unwrap_or(true) && (is_open || related(one)))
     }
 
-    /// Returns whether a new object of the class with this name can be of this type.
+    /// Returns whether a new object of the class, or the struct, with this name can be of this type.
     #[must_use]
     pub fn takes(self, name: &str) -> bool {
         let classes = self.program.find_all(split_arguments(name).0);
@@ -1321,7 +1321,8 @@ impl<'a> CsType<'a> {
             own.is_interface().unwrap_or(false)
                 || classes.any(|one| self.program.inherits(*one, own))
         };
-        self.is_object() && self.class().map_or(self.keyword() == Some("object"), takes)
+        self.is_struct_named(name)
+            || self.is_object() && self.class().map_or(self.keyword() == Some("object"), takes)
     }
 
     /// Returns whether it can lead to an object of the class, or to the struct, with this full name.

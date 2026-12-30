@@ -12,10 +12,10 @@ use thiserror::Error;
 
 use crate::hook::{Flow, Outcome};
 use crate::layout::Layouts;
-use crate::metadata::{self, Argument, Class, ClassError, CsType, Method, Program};
+use crate::metadata::{self, Argument, Class, ClassError, CsType, Field, Method, Program};
 use crate::object::{ARRAY_ELEMENTS, OBJECT, Reference, STRING_TEXT};
 use crate::runtime::CallError;
-use crate::types::{Changeable, Type, Value};
+use crate::types::{Changeable, Element, Type, Value};
 
 /// The signature of `void Fill(object, nint)`.
 const FILL: &[u8] = &[
@@ -51,24 +51,49 @@ pub enum Kind {
 #[expect(unreachable_pub, reason = "`Kind` is public for the macros")]
 pub type Fill = unsafe extern "C" fn(NonNull<()>, *mut ());
 
-/// A constructor, as `new!` declares it.
+/// A class with one of its constructors or a struct, as `new!` declares it.
 #[derive(Debug)]
 pub struct Constructor {
-    /// The full name of the class in C#.
+    /// The full name in C#.
     pub class: &'static str,
-    /// What the constructor takes.
+    /// What the constructor takes, or all fields of the struct.
     pub inputs: &'static [Input],
     /// Returns where the local variable has each input, which a constant can't refer to.
     pub places: fn() -> &'static [AtomicUsize],
 }
 
-/// A parameter of a constructor.
+/// A parameter of a constructor, or a field of a struct.
 #[derive(Debug)]
 pub struct Input {
     kind: Kind,
+    /// The name of the field in C#, which means nothing for a constructor.
+    field: &'static str,
     /// The type as the library writes it.
     name: &'static str,
     matches: fn(CsType<'_>) -> bool,
+    /// The same for a field, which can also be a number that only looks like the type in memory.
+    fits: fn(CsType<'_>) -> bool,
+}
+
+/// What a [`Constructor`] has turned out to be in the program.
+struct Found<'a> {
+    made: Argument<'a>,
+    source: Source<'a>,
+}
+
+/// Where the inputs of a [`Constructor`] go.
+enum Source<'a> {
+    Constructor(Method<'a>),
+    /// The fields of a struct, in the order of the inputs.
+    Fields(Vec<Field<'a>>),
+}
+
+/// A variable for all inputs of a [`Constructor`], with the places of what it has.
+struct Room {
+    variable: Variable,
+    places: Vec<usize>,
+    /// The place of the new struct, if it is one.
+    made: usize,
 }
 
 /// The reasons why a method can't make a value.
@@ -78,9 +103,22 @@ pub(crate) enum MakeError {
     NoConstructor(&'static str, String, String),
     #[error("several constructors of {0} fit: ({1})")]
     Several(&'static str, String),
-    #[error(
-        "{0} is abstract, static, an interface, a delegate or a struct, so `new!` can't make one"
-    )]
+    #[error("{class} has no field {field}, but all of these have to be declared: {all}")]
+    NoField {
+        class: &'static str,
+        field: &'static str,
+        all: String,
+    },
+    #[error("{0} also has other fields, and all of these have to be declared: {1}")]
+    Fields(&'static str, String),
+    #[error("the field {field} of {class} is of the type {cs_type}, not {rust_type}")]
+    FieldType {
+        class: &'static str,
+        field: &'static str,
+        cs_type: String,
+        rust_type: &'static str,
+    },
+    #[error("{0} is abstract, static, an interface or a delegate, so `new!` can't make one")]
     NoObjects(&'static str),
     #[error("the method has no access to the constructor of {0}")]
     Hidden(&'static str),
@@ -117,6 +155,12 @@ pub unsafe trait Made: Sized {
     /// Returns whether it can become a value of this type.
     #[doc(hidden)]
     fn matches(cs_type: CsType<'_>) -> bool;
+
+    /// Returns the same for a field or an element, which only has to look the same in memory.
+    #[doc(hidden)]
+    fn fits(cs_type: CsType<'_>) -> bool {
+        Self::matches(cs_type)
+    }
 
     /// Looks up the classes and structs that it consists of in the program.
     #[doc(hidden)]
@@ -174,6 +218,10 @@ unsafe impl<T: Changeable> Made for T {
 
     fn matches(cs_type: CsType<'_>) -> bool {
         <T as Type>::matches(cs_type)
+    }
+
+    fn fits(cs_type: CsType<'_>) -> bool {
+        <T as Element>::fits(cs_type)
     }
 
     fn prepare(layouts: &mut Layouts<'_>) {
@@ -280,28 +328,73 @@ impl<T: Made> Outcome for ControlFlow<T> {
 }
 
 impl Input {
-    /// Describes a parameter of type `T`, which the library writes as `name`.
+    /// Describes a parameter or field of type `T`, which the library writes as `name`.
     #[must_use]
-    pub const fn new<T: Made>(name: &'static str) -> Self {
+    pub const fn new<T: Made>(field: &'static str, name: &'static str) -> Self {
         Self {
             kind: T::KIND,
+            field,
             name,
             matches: T::matches,
+            fits: T::fits,
         }
     }
 }
 
 impl Constructor {
-    /// Finds the class with its types, and the one constructor that takes the inputs.
-    fn find<'a>(&self, program: &'a Program) -> Result<(Argument<'a>, Method<'a>), MakeError> {
+    /// Finds the class with its types, and where all inputs go.
+    fn find<'a>(&self, program: &'a Program) -> Result<Found<'a>, MakeError> {
         let class = program.find_instance(self.class)?.class;
         let made = program.find_argument(self.class)?;
-        if !class.has_constructor()? {
+        let source = if class.is_struct()? {
+            Source::Fields(self.find_fields(program)?)
+        } else if class.has_constructor()? {
+            Source::Constructor(self.find_constructor(class, &made, program)?)
+        } else {
             return Err(MakeError::NoObjects(self.class));
+        };
+        Ok(Found { made, source })
+    }
+
+    /// Finds the fields of a struct, all of which need a value.
+    fn find_fields<'a>(&self, program: &'a Program) -> Result<Vec<Field<'a>>, MakeError> {
+        let layout = program.layout(&program.find_instance(self.class)?)?;
+        let names: Vec<_> = layout.fields.iter().map(|one| one.name.clone()).collect();
+        let (mut left, mut fields) = (layout.fields, Vec::new());
+        for input in self.inputs {
+            let index = left.iter().position(|one| one.name == input.field);
+            let index = index.ok_or_else(|| MakeError::NoField {
+                class: self.class,
+                field: input.field,
+                all: names.join(", "),
+            })?;
+            let field = left.remove(index);
+            if !(input.fits)(field.cs_type(program)) {
+                return Err(MakeError::FieldType {
+                    class: self.class,
+                    field: input.field,
+                    cs_type: field.cs_type(program).describe(),
+                    rust_type: input.name,
+                });
+            }
+            fields.push(field);
         }
+        if !left.is_empty() {
+            return Err(MakeError::Fields(self.class, names.join(", ")));
+        }
+        Ok(fields)
+    }
+
+    /// Finds the one constructor that takes the inputs.
+    fn find_constructor<'a>(
+        &self,
+        class: Class<'a>,
+        made: &Argument<'a>,
+        program: &'a Program,
+    ) -> Result<Method<'a>, MakeError> {
         let describe = |methods: &[Method<'_>]| {
             let describe = |method| {
-                let types = types(program, &made, method);
+                let types = types(program, made, method);
                 let names: Vec<_> = types.iter().map(|one| one.describe()).collect();
                 names.join(", ")
             };
@@ -311,7 +404,7 @@ impl Constructor {
         let mut methods = class.methods(".ctor")?;
         let all = describe(&methods);
         methods.retain(|method| {
-            let types = types(program, &made, method);
+            let types = types(program, made, method);
             let mut pairs = self.inputs.iter().zip(&types);
             types.len() == self.inputs.len() && pairs.all(|(input, one)| (input.matches)(*one))
         });
@@ -323,24 +416,31 @@ impl Constructor {
         if !methods.is_empty() {
             return Err(MakeError::Several(self.class, several));
         }
-        Ok((made, method))
+        Ok(method)
     }
 
-    /// Returns a variable for all inputs, and stores where it has each of them.
+    /// Returns a variable for all inputs, and for the struct if it is one.
     ///
     /// The runtime has to know where the objects are, so it is a tuple of the first input and one of the others.
-    fn variable(&self, user: Class<'_>, program: &Program) -> Result<Variable, MakeError> {
-        let (made, method) = self.find(program)?;
-        let types = types(program, &made, &method);
-        let variables = self.inputs.iter().zip(types);
-        let mut variables: Vec<_> = variables
+    fn room(
+        &self,
+        found: &Found<'_>,
+        user: Class<'_>,
+        program: &Program,
+    ) -> Result<Room, MakeError> {
+        let inputs = self.inputs.iter().zip(found.types(program));
+        let mut variables: Vec<_> = inputs
             .map(|(input, cs_type)| input.kind.variable(cs_type, user, program))
             .collect::<Result<_, _>>()?;
         let mut all = match variables.pop() {
             Some(last) => last,
             None => Variable::address(program)?,
         };
-        let mut places = vec![0; self.inputs.len()];
+        let is_struct = matches!(found.source, Source::Fields(_));
+        if is_struct {
+            variables.insert(0, Variable::of(found.made.cs_type(program), user)?);
+        }
+        let mut places = vec![0; self.inputs.len().max(1) + usize::from(is_struct)];
         for (index, first) in variables.into_iter().enumerate().rev() {
             let (pair, first, rest) = first.pair(&all, user, program)?;
             places[index] = first;
@@ -349,11 +449,85 @@ impl Constructor {
             }
             all = pair;
         }
-        for (place, offset) in (self.places)().iter().zip(places) {
+        Ok(Room {
+            variable: all,
+            made: if is_struct { places.remove(0) } else { 0 },
+            places,
+        })
+    }
+
+    /// Returns the variable, and stores where it has each input.
+    fn variable(&self, user: Class<'_>, program: &Program) -> Result<Variable, MakeError> {
+        let room = self.room(&self.find(program)?, user, program)?;
+        for (place, offset) in (self.places)().iter().zip(room.places) {
             place.store(offset, Ordering::Relaxed);
         }
-        Ok(all)
+        Ok(room.variable)
     }
+
+    /// Returns what puts the new object or struct on the stack.
+    fn make(
+        &self,
+        address: &[Instruction],
+        user: Class<'_>,
+        program: &Program,
+    ) -> Result<Vec<Instruction>, MakeError> {
+        let found = self.find(program)?;
+        let room = self.room(&found, user, program)?;
+        let at = |place: usize| {
+            let place = [Instruction::ldc_i4(place as i32), Instruction::add()];
+            [address, &place].concat()
+        };
+        let made = found.made.cs_type(program);
+        let inputs = self.inputs.iter().zip(found.types(program));
+        let inputs = inputs.zip(room.places);
+        let mut code = Vec::new();
+        match &found.source {
+            Source::Constructor(method) => {
+                if !method.is_visible_to(user) {
+                    return Err(MakeError::Hidden(self.class));
+                }
+                for ((input, one), place) in inputs {
+                    code.extend(input.kind.make(&at(place), one, user, program)?);
+                }
+                code.push(Instruction::newobj(method.token_for(made, user, program)?));
+            }
+            Source::Fields(fields) => {
+                for (((input, one), place), field) in inputs.zip(fields) {
+                    code.extend(at(room.made + field.offset));
+                    code.extend(input.kind.make(&at(place), one, user, program)?);
+                    code.push(if one.keyword() == Some("nuint") {
+                        Instruction::stind_i()
+                    } else {
+                        Instruction::stobj(token(one, user, program)?)
+                    });
+                }
+                code.extend(at(room.made));
+                code.push(Instruction::ldobj(token(made, user, program)?));
+            }
+        }
+        Ok(code)
+    }
+}
+
+impl Found<'_> {
+    /// Returns the types of all inputs.
+    fn types<'a>(&'a self, program: &'a Program) -> Vec<CsType<'a>> {
+        match &self.source {
+            Source::Constructor(method) => types(program, &self.made, method),
+            Source::Fields(fields) => fields.iter().map(|one| one.cs_type(program)).collect(),
+        }
+    }
+}
+
+/// Returns the token of a type for the code of a class.
+fn token(
+    cs_type: CsType<'_>,
+    user: Class<'_>,
+    program: &Program,
+) -> Result<Token, metadata::Error> {
+    let signature = cs_type.encode(user)?;
+    Ok(user.module.type_token(&program.runtime, &signature)?)
 }
 
 /// Returns the types of a constructor's parameters behind the new object.
@@ -367,6 +541,14 @@ fn types<'a>(
 }
 
 impl Variable {
+    /// Returns one for a value of a type.
+    fn of(cs_type: CsType<'_>, user: Class<'_>) -> Result<Self, MakeError> {
+        Ok(Self {
+            signature: cs_type.encode(user)?,
+            class: cs_type.load()?,
+        })
+    }
+
     /// Returns one for an address outside of what the garbage collector moves.
     fn address(program: &Program) -> Result<Self, MakeError> {
         Self::known(CorElementType::ELEMENT_TYPE_I.0 as u8, "nint", program)
@@ -410,10 +592,7 @@ impl Kind {
     ) -> Result<Variable, MakeError> {
         match self {
             // A pointer can't be part of a tuple, but looks the same as an address.
-            Self::Value if cs_type.keyword() != Some("nuint") => Ok(Variable {
-                signature: cs_type.encode(user)?,
-                class: cs_type.load()?,
-            }),
+            Self::Value if cs_type.keyword() != Some("nuint") => Variable::of(cs_type, user),
             // The JIT would trust a more precise type and leave out the check of what a hook puts there.
             Self::Object => Variable::known(OBJECT[0], "object", program),
             Self::New(constructor) => constructor.variable(user, program),
@@ -429,10 +608,7 @@ impl Kind {
         user: Class<'_>,
         program: &Program,
     ) -> Result<Vec<Instruction>, MakeError> {
-        let class = |cs_type: CsType<'_>| -> Result<Token, metadata::Error> {
-            let signature = cs_type.encode(user)?;
-            Ok(user.module.type_token(&program.runtime, &signature)?)
-        };
+        let class = |cs_type| token(cs_type, user, program);
         // Both start with the length of what the function copies.
         let len = || {
             let len = [Instruction::ldind_i(), Instruction::ldind_i4()];
@@ -474,20 +650,19 @@ impl Kind {
                 code.extend(call_fill(fill, address, user, program)?);
             }
             Self::New(constructor) => {
-                let (made, method) = constructor.find(program)?;
-                if !method.is_visible_to(user) {
-                    return Err(MakeError::Hidden(constructor.class));
+                code.extend(constructor.make(address, user, program)?);
+                if cs_type.is_object() {
+                    if program
+                        .find_instance(constructor.class)?
+                        .class
+                        .is_struct()?
+                    {
+                        let made = program.find_argument(constructor.class)?;
+                        let made = token(made.cs_type(program), user, program)?;
+                        code.push(Instruction::box_(made));
+                    }
+                    code.push(Instruction::castclass(class(cs_type)?));
                 }
-                let types = types(program, &made, &method);
-                let places = (constructor.places)().iter();
-                for ((input, one), place) in constructor.inputs.iter().zip(types).zip(places) {
-                    let place = place.load(Ordering::Relaxed) as i32;
-                    let address = [address, &[Instruction::ldc_i4(place), Instruction::add()]];
-                    code.extend(input.kind.make(&address.concat(), one, user, program)?);
-                }
-                let token = method.token_for(made.cs_type(program), user, program)?;
-                code.push(Instruction::newobj(token));
-                code.push(Instruction::castclass(class(cs_type)?));
             }
         }
         Ok(code)

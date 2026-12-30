@@ -174,6 +174,28 @@ new! {
 }
 
 new! {
+    struct NoSuchField = "MyApp.Position" {
+        layer: u8,
+        z: i16,
+    }
+}
+
+new! {
+    struct TooFewFields = "MyApp.Position" {
+        x: f64,
+        layer: u8,
+    }
+}
+
+new! {
+    struct WrongField = "MyApp.Position" {
+        layer: u8,
+        x: String,
+        y: i16,
+    }
+}
+
+new! {
     struct NewRock = "MyApp.Rock" {}
 }
 
@@ -262,6 +284,15 @@ hooks! {
     }
     "MyApp.Methods:Make" => fn no_class_to_make(_number: i32) -> ControlFlow<Nowhere> {
         ControlFlow::Break(Nowhere {})
+    }
+    "MyApp.Methods:Place" => fn no_such_field(_number: i32) -> ControlFlow<NoSuchField> {
+        ControlFlow::Break(NoSuchField { layer: 1, z: 1 })
+    }
+    "MyApp.Methods:Place" => fn too_few_fields(_number: i32) -> ControlFlow<TooFewFields> {
+        ControlFlow::Break(TooFewFields { x: 1.0, layer: 1 })
+    }
+    "MyApp.Methods:Place" => fn wrong_field(_number: i32) -> ControlFlow<WrongField> {
+        ControlFlow::Break(WrongField { layer: 1, x: String::new(), y: 1 })
     }
     "MyApp.Methods:Load" => fn other_class(_owner: Object, _text: Str, _number: i32) -> ControlFlow<NewRock> {
         ControlFlow::Break(NewRock {})

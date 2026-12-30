@@ -398,7 +398,7 @@ macro_rules! value {
     };
 }
 
-/// Declares a Rust type for new objects of a C# class.
+/// Declares a Rust type for new objects of a C# class, or for a new struct with such objects.
 ///
 /// It has what a constructor of the class takes, in the same order but with any names.
 /// Their types pick the constructor, as those of a hook pick the overload.
@@ -443,12 +443,33 @@ macro_rules! value {
 ///     }
 /// }
 /// ```
+///
+/// For a struct, it has all fields of that in any order, with the same names as in C# unless those follow as text:
+///
+/// ```
+/// use std::ops::ControlFlow;
+///
+/// use clrhook::{Object, hooks, new};
+///
+/// new! {
+///     struct NewEntry = "System.ValueTuple`2<string, int>" {
+///         name = "Item1": String,
+///         score = "Item2": i32,
+///     }
+/// }
+///
+/// hooks! {
+///     "MyApp.Game:GetBest" => fn on_best(_game: Object) -> ControlFlow<NewEntry> {
+///         ControlFlow::Break(NewEntry { name: "Ann".to_owned(), score: 100 })
+///     }
+/// }
+/// ```
 #[macro_export]
 macro_rules! new {
     (
         $(#[$attribute:meta])*
         $visibility:vis struct $name:ident $(<$lifetime:lifetime>)? = $class:literal {
-            $($(#[$input_attribute:meta])* $input:ident: $type:ty),* $(,)?
+            $($(#[$input_attribute:meta])* $input:ident $(= $cs_name:literal)?: $type:ty),* $(,)?
         }
     ) => {
         $(#[$attribute])*
@@ -470,7 +491,10 @@ macro_rules! new {
                     $crate::private::Kind::New(&$crate::private::Constructor {
                         class: $class,
                         inputs: &[$(
-                            $crate::private::Input::new::<$type>(::core::stringify!($type))
+                            $crate::private::Input::new::<$type>(
+                                [$($cs_name,)? ::core::stringify!($input)][0],
+                                ::core::stringify!($type),
+                            )
                         ),*],
                         places: || &__PLACES,
                     });

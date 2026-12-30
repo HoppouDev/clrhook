@@ -224,6 +224,33 @@ new! {
 }
 
 new! {
+    struct NewEntry = "System.ValueTuple`2<string, System.Nullable`1<int>>" {
+        number = "Item2": MaybeInt,
+        text = "Item1": String,
+    }
+}
+
+new! {
+    struct NewParcel<'call> = "MyApp.Parcel" {
+        open = "Open": bool,
+        size = "Size": u8,
+        load = "Load": NewLabel,
+        note = "Note": String,
+        place = "Place": Position,
+        sizes = "Sizes": Vec<i32>,
+        entry = "Entry": NewEntry,
+        owner = "Owner": Option<Player<'call>>,
+    }
+}
+
+new! {
+    struct NewScore = "System.ValueTuple`2<string, int>" {
+        name = "Item1": String,
+        score = "Item2": i32,
+    }
+}
+
+new! {
     struct NewPlayer = "MyApp.Player" {
         name: String,
     }
@@ -634,6 +661,30 @@ hooks! {
 
     after "MyApp.Methods:Make" => fn after_make_box(_made: Option<Object>, _number: i32) -> ControlFlow<NewBox> {
         ControlFlow::Break(NewBox { value: "boxed".to_owned() })
+    }
+
+    "MyApp.News:Entry" => fn on_entry(number: i32) -> ControlFlow<NewScore> {
+        ControlFlow::Break(NewScore { name: "new".to_owned(), score: number + 1 })
+    }
+
+    "MyApp.News:Ship" => fn on_ship(owner: Player, number: i32) -> ControlFlow<NewParcel> {
+        ControlFlow::Break(NewParcel {
+            open: true,
+            size: 7,
+            load: NewLabel { label: "late".to_owned() },
+            note: format!("note {number}"),
+            place: Position { layer: 1, x: 2.0, y: 3 },
+            sizes: vec![number],
+            entry: NewEntry {
+                number: MaybeInt { has_value: 1, value: number },
+                text: format!("entry {number}"),
+            },
+            owner: Some(owner),
+        })
+    }
+
+    "MyApp.News:Wrap" => fn on_wrap(number: i32) -> ControlFlow<NewScore> {
+        ControlFlow::Break(NewScore { name: "boxed".to_owned(), score: number })
     }
 
     "MyApp.Methods:Failure" => fn on_failure(text: Option<Str>) -> ControlFlow<NewError> {

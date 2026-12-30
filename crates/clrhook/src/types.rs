@@ -6,6 +6,7 @@ use std::ptr::NonNull;
 
 use clr_profiler_sys::CorElementType;
 
+use crate::generic::{Boxed, Concrete};
 use crate::layout::Layouts;
 use crate::make::Kind;
 use crate::metadata::CsType;
@@ -140,7 +141,7 @@ pub unsafe trait Element: Type {
     note = "numbers and types from `value!` are, unless they have a lifetime because of objects in them",
     note = "a `bool` in memory is a `u8`, because C# doesn't promise that it is 0 or 1"
 )]
-pub unsafe trait Value: Element + Copy + 'static {}
+pub unsafe trait Value: Element + Concrete + Copy + 'static {}
 
 /// A type that hooks can change in an argument or a result, which is plain data or a struct with objects in it.
 ///
@@ -154,7 +155,7 @@ pub unsafe trait Value: Element + Copy + 'static {}
     message = "a hook can't change a `{Self}`",
     note = "it can change numbers, `bool` and types from `value!`, and replace an object or a string with a `Slot`"
 )]
-pub unsafe trait Changeable: Element + Copy {}
+pub unsafe trait Changeable: Element + Concrete + Copy {}
 
 // SAFETY: Plain data has no objects that need a check.
 unsafe impl<T: Value> Changeable for T {}
@@ -185,6 +186,16 @@ macro_rules! numbers {
 
             fn fits(cs_type: CsType<'_>) -> bool {
                 matches!(cs_type.keyword(), Some($($keyword)|+ $(| $stored)?))
+            }
+        }
+
+        // SAFETY: The class has the same keyword.
+        unsafe impl Concrete for $number {
+            const CLASS: &'static str = [$($keyword),+][0];
+
+            fn boxed() -> &'static Boxed {
+                static BOXED: Boxed = Boxed::new();
+                &BOXED
             }
         }
 
@@ -220,6 +231,16 @@ unsafe impl Type for bool {
 
     unsafe fn load(raw: u8, _scope: Scope<'_>) -> Option<Self> {
         Some(raw != 0)
+    }
+}
+
+// SAFETY: The class has the same keyword.
+unsafe impl Concrete for bool {
+    const CLASS: &'static str = "bool";
+
+    fn boxed() -> &'static Boxed {
+        static BOXED: Boxed = Boxed::new();
+        &BOXED
     }
 }
 

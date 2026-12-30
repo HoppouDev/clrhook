@@ -441,6 +441,16 @@ fn call(
     let (mut loads, mut checks) = (Vec::new(), Vec::new());
     let types = handed_over(hook, method, program);
     for (parameter, (source, cs_type)) in hook.parameters.iter().zip(types) {
+        // The value of a `T` becomes an object, whose class says what it is.
+        let value = if cs_type.is_parameter() {
+            if method.allows_ref_struct(cs_type)? {
+                return Err(MakeError::RefStruct);
+            }
+            let class = make::token(cs_type, method.class, program)?;
+            Some([source.load(result), Instruction::box_(class)])
+        } else {
+            None
+        };
         // A `ref` is an address already.
         let is_ref = cs_type.referenced().is_some();
         let needs_address = !is_ref && (cs_type.is_struct() || parameter.raw == ADDRESS);
@@ -454,10 +464,19 @@ fn call(
                 place: locals.add(make::slot(method.class, program)?),
                 new: locals.add(kind.variable(cs_type, method.class, program)?.signature),
             };
-            loads.extend(slot.fill(source.address(result)));
+            let mut old = source.address(result);
+            if let Some(value) = value {
+                let boxed = locals.add(OBJECT.to_vec());
+                loads.extend(value);
+                loads.push(Instruction::stloc(boxed));
+                old = Instruction::ldloca(boxed);
+            }
+            loads.extend(slot.fill(old));
             let made = [Instruction::ldloca(slot.new)];
             let made = kind.make(&made, cs_type, method.class, program)?;
             checks.extend(slot.take(made, source.store(result)));
+        } else if let Some(value) = value {
+            loads.extend(value);
         } else if needs_address {
             loads.push(source.address(result));
         } else {
@@ -472,6 +491,9 @@ fn call(
         loads.push(Instruction::ldc_i4(0));
         Vec::new()
     } else {
+        if method.allows_ref_struct(made)? {
+            return Err(MakeError::RefStruct);
+        }
         let variable = locals.add(kind.variable(made, method.class, program)?.signature);
         let address = Instruction::ldloca(variable);
         loads.push(address.clone());

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use clrhook::{Flow, Object, Slot, Str, class, hooks, new, value};
+use clrhook::{Flow, Generic, Object, Slot, Str, class, hooks, new, value};
 
 value! {
     struct Vector3 = "System.Numerics.Vector3" {
@@ -828,6 +828,115 @@ hooks! {
         names.set(names_twice);
         player.set(NewPlayer { name: "Dan".to_owned() });
         ControlFlow::Continue(())
+    }
+
+    "MyApp.Generics:Show" => fn on_show_number(value: Option<Generic<i32>>) {
+        if let Some(Generic(value)) = value {
+            println!("hook: number {value}");
+        }
+    }
+
+    "MyApp.Generics:Show" => fn on_show_small(value: Option<Generic<i8>>) {
+        if let Some(Generic(value)) = value {
+            println!("hook: small {value}");
+        }
+    }
+
+    "MyApp.Generics:Show" => fn on_show_flag(value: Option<Generic<bool>>) {
+        if let Some(Generic(value)) = value {
+            println!("hook: flag {value}");
+        }
+    }
+
+    "MyApp.Generics:Show" => fn on_show_text(value: Option<Generic<Str>>) {
+        if let Some(Generic(value)) = value {
+            println!("hook: text {value}");
+        }
+    }
+
+    "MyApp.Generics:Show" => fn on_show_player(value: Option<Generic<Player>>) {
+        if let Some(Generic(value)) = value {
+            println!("hook: player {}", value.name());
+        }
+    }
+
+    "MyApp.Generics:Show" => fn on_show_position(value: Option<Generic<Position>>) {
+        if let Some(Generic(value)) = value {
+            println!("hook: position {} {} {}", value.layer, value.x, value.y);
+        }
+    }
+
+    "MyApp.Generics:Show" => fn on_show_hit(value: Option<Generic<Hit>>) {
+        if let Some(Generic(value)) = value {
+            println!("hook: hit {}", value.amount());
+        }
+    }
+
+    "MyApp.Generics:Show" => fn on_show_any(value: Option<Generic<Object>>) {
+        if value.is_none() {
+            println!("hook: null");
+        }
+    }
+
+    "MyApp.Generics:Same" => fn on_same(value: Option<Generic<i32>>) -> ControlFlow<Generic<i32>> {
+        match value {
+            Some(Generic(value)) if value < 100 => ControlFlow::Break(Generic(value * 10)),
+            _ => ControlFlow::Continue(()),
+        }
+    }
+
+    "MyApp.Generics:Pick" => fn on_pick_parameter(
+        first: Slot<Option<Generic<Object>>, Generic<String>>, second: Option<Generic<Str>>,
+    ) {
+        if let Some(Generic(second)) = second {
+            first.set(Generic(format!("? {second}")));
+        }
+    }
+
+    after "MyApp.Generics:Pick" => fn after_pick(
+        result: Slot<Option<Generic<Str>>, Generic<String>>, first: Option<Generic<Str>>, second: Option<Generic<Str>>,
+    ) {
+        // The variable for the argument still has what the first hook has put there.
+        if let (Some(Generic(old)), Some(first), Some(Generic(second))) = (result.get(), first, second) {
+            let same = old.as_utf16() == first.0.as_utf16();
+            result.set(Generic(format!("{old} {same} {second}")));
+        }
+    }
+
+    "MyApp.Generics:Any" => fn on_any_object(_value: Option<Object>) {
+        println!("hook: object");
+    }
+
+    "MyApp.Generics:Any" => fn on_any_parameter(_value: Option<Generic<Object>>) {
+        println!("hook: T");
+    }
+
+    "MyApp.Generics:Row" => fn on_row(_value: Generic<i32>) -> ControlFlow<Vec<Generic<i32>>> {
+        ControlFlow::Break(vec![Generic(7), Generic(8)])
+    }
+
+    after async "MyApp.Generics:Later" => fn after_later(value: Option<Generic<i32>>) -> ControlFlow<Generic<i32>> {
+        value.map_or(ControlFlow::Continue(()), |one| ControlFlow::Break(Generic(one.0 + 1)))
+    }
+
+    after async "MyApp.Box`1:Take" => fn after_take(value: Slot<Generic<Object>, Generic<i32>>) {
+        value.set(Generic(50));
+    }
+
+    "MyApp.Cell`1:Set" => fn on_set(_cell: Object, value: Slot<Option<Generic<Position>>, Generic<Position>>) {
+        if let Some(Generic(old)) = value.get() {
+            value.set(Generic(Position { layer: 9, ..old }));
+        }
+    }
+
+    after "MyApp.Cell`1:Get" => fn after_get(
+        value: Option<Generic<Player>>, _cell: Object,
+    ) -> ControlFlow<Generic<Option<Player>>> {
+        value.map_or(ControlFlow::Continue(()), |one| ControlFlow::Break(Generic(one.0.friend())))
+    }
+
+    "MyApp.Generics:Text" => fn on_text_parameter(_value: Generic<Object>) -> ControlFlow<Generic<String>> {
+        ControlFlow::Break(Generic("made".to_owned()))
     }
 
     "MyApp.Methods:Failure" => fn on_failure(text: Option<Str>) -> ControlFlow<NewError> {

@@ -226,6 +226,16 @@ macro_rules! class {
                 }
             }
 
+            // SAFETY: `load` and `read` expect the class with this name.
+            unsafe impl $crate::Concrete for $name<'_> {
+                const CLASS: &'static str = $class;
+
+                fn boxed() -> &'static $crate::private::Boxed {
+                    static BOXED: $crate::private::Boxed = $crate::private::Boxed::new();
+                    &BOXED
+                }
+            }
+
             // SAFETY: It is nothing but an object.
             unsafe impl $crate::Reference for $name<'_> {
                 fn covers(cs_type: $crate::private::CsType<'_>) -> bool {
@@ -374,6 +384,16 @@ macro_rules! value {
 
             fn fits(cs_type: $crate::private::CsType<'_>) -> bool {
                 cs_type.is_struct_named($class)
+            }
+        }
+
+        // SAFETY: It looks the same as the struct with this name after `prepare`.
+        unsafe impl $($own)* $crate::Concrete for $name $($own)* {
+            const CLASS: &'static str = $class;
+
+            fn boxed() -> &'static $crate::private::Boxed {
+                static BOXED: $crate::private::Boxed = $crate::private::Boxed::new();
+                &BOXED
             }
         }
 

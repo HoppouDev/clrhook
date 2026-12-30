@@ -9,8 +9,8 @@ use clr_profiler_sys::{
     COR_FIELD_OFFSET, COR_PRF_MODULE_FLAGS, ClassID, CorCallingConvention, CorElementType,
     CorMethodAttr, CorOpenFlags, CorTypeAttr, HCORENUM, HRESULT, ICorProfilerInfo10,
     ICorProfilerModuleEnum, IMetaDataAssemblyEmit, IMetaDataAssemblyImport, IMetaDataEmit,
-    IMetaDataImport, IUnknown, Interface, ModuleID, Token, ULONG, WCHAR, mdFieldDef, mdMethodDef,
-    mdToken, mdTypeDef,
+    IMetaDataImport, IMetaDataImport2, IUnknown, Interface, ModuleID, Token, ULONG, WCHAR,
+    mdFieldDef, mdMethodDef, mdToken, mdTypeDef,
 };
 use thiserror::Error;
 
@@ -27,6 +27,8 @@ const TYPE_SPEC: u8 = 0x1b;
 const MEMBER_REF: u8 = 0x0a;
 /// The flag of the methods that .NET 11 calls runtime-async.
 const RUNTIME_ASYNC: u32 = 0x2000;
+/// The flag of a type parameter that says `allows ref struct`.
+const ALLOWS_REF_STRUCT: u32 = 0x20;
 
 /// The built-in types by their number in ECMA-335, with their C# keywords and their classes.
 const KEYWORDS: [(u8, &str, &str); 17] = [
@@ -985,6 +987,44 @@ impl<'a> Method<'a> {
         })
     }
 
+    /// Returns whether a type is a `T` that can also be a `ref struct`, which never becomes an object.
+    pub(crate) fn allows_ref_struct(&self, cs_type: CsType<'_>) -> Result<bool, CallError> {
+        let TypeSignature::GenericParameter { method, index } = cs_type.signature else {
+            return Ok(false);
+        };
+        let owner = if *method {
+            self.token
+        } else {
+            self.class.token
+        };
+        let module = self.class.module;
+        let import: IMetaDataImport2 = query("QueryInterface", &module.import)?;
+        let tokens = module.tokens("EnumGenericParams", |list, token, count| {
+            // SAFETY: There is room for one parameter and the count.
+            unsafe { import.EnumGenericParams(list, owner, token, 1, count) }
+        })?;
+        for token in tokens {
+            let (mut place, mut flags) = (0, 0);
+            // SAFETY: There is room for what is asked for, and the call may leave out the rest.
+            check("GetGenericParamProps", unsafe {
+                import.GetGenericParamProps(
+                    token,
+                    &mut place,
+                    &mut flags,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    0,
+                    ptr::null_mut(),
+                )
+            })?;
+            if place == *index {
+                return Ok(flags & ALLOWS_REF_STRUCT != 0);
+            }
+        }
+        Ok(false)
+    }
+
     /// Returns whether code of another class can call it, where a protected one counts as private.
     pub(crate) fn is_visible_to(&self, user: Class<'_>) -> bool {
         let kind = self.attributes & CorMethodAttr::mdMemberAccessMask.bits();
@@ -1344,6 +1384,11 @@ impl<'a> CsType<'a> {
             TypeSignature::Pointer(_) | TypeSignature::FunctionPointer(_) => Some("nuint"),
             _ => None,
         }
+    }
+
+    /// Returns whether it is a `T` that can be a different type in each call.
+    pub(crate) fn is_parameter(self) -> bool {
+        matches!(self.signature, TypeSignature::GenericParameter { .. })
     }
 
     /// Returns whether it is a class, interface, array or anything else that is an object.

@@ -206,6 +206,45 @@ static class Program
                 Console.WriteLine(News.CountWrong(one => string.Join(' ', News.Swap($"{one}", $"{one + 1}")) == $"{one + 1} {one}"));
                 Console.WriteLine(News.CountWrong(one => string.Join(' ', News.Scores($"{one}")) == $"({one}, 1) (, 2) ({one}, 3)"));
                 break;
+            case "type parameters":
+                Player pia = new("Kim") { Friend = new Player("Max") };
+                Generics.Show(5);
+                Generics.Show<int?>(6);
+                Generics.Show<int?>(null);
+                Generics.Show<object>(7);
+                Generics.Show<sbyte>(-8);
+                Generics.Show(true);
+                Generics.Show("text");
+                Generics.Show<string?>(null);
+                Generics.Show<Entity>(pia);
+                Generics.Show(new Boss("Lea"));
+                Generics.Show(new Position(1, 2.5, 3));
+                Generics.Show(new Hit { Amount = 4 });
+                Generics.Show(Color.Red);
+                Console.WriteLine($"{Generics.Same(1)} {Generics.Same<int?>(2)} {Generics.Same<object>(3)} {Generics.Same<long>(4)} {Generics.Same("5")}");
+                Console.WriteLine($"{Generics.Pick("a", "b")} {Generics.Pick<object>(1, "b")} {Generics.Pick(1, 2)} {Generics.Pick<object?>(null, 3)}");
+                Console.WriteLine($"{Generics.Any("a")} {Generics.Any((object)"b")}");
+                Console.WriteLine($"{string.Join(' ', Generics.Row(1))} {Generics.Later(1).Result} {Generics.Later("b").Result} {new Box<int>(5).Take().Result}");
+                Cell<Position> cell = new(new(1, 1, 1));
+                cell.Set(new(2, 2, 2));
+                Cell<Player?> players = new(null);
+                players.Set(pia);
+                Cell<string> texts = new("old");
+                texts.Set("new");
+                Console.WriteLine($"{cell.Get()} {players.Get()} {texts.Get()}");
+                foreach (Func<object?> make in new Func<object?>[] { () => Generics.Text("a"), () => Generics.Text<object>(1), () => Generics.Text<IComparable>(1), () => Generics.Text(1), () => Generics.Text(pia) })
+                {
+                    try
+                    {
+                        Console.WriteLine(make());
+                    }
+                    catch (InvalidCastException)
+                    {
+                        Console.WriteLine("no text");
+                    }
+                }
+                Console.WriteLine(News.CountWrong(one => Generics.Pick($"{one}", $"{one + 1}") == $"? {one + 1} true {one + 1}" && Generics.Same(one % 90 + 1) == (one % 90 + 1) * 10));
+                break;
             case "generic structs":
                 Console.WriteLine($"{Methods.Half((int?)8)?.ToString() ?? "null"} {Methods.Half(null)?.ToString() ?? "null"} {Methods.Split(0)} {Methods.Split(3)} {Methods.Enter(("Ida", 5))}");
                 break;

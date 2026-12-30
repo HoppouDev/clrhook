@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use clr_profiler_sys::CorElementType;
 
+use crate::generic::{Boxed, Concrete};
 use crate::layout::Layouts;
 use crate::metadata::CsType;
 use crate::types::{Element, Scope, Type};
@@ -152,6 +153,16 @@ unsafe impl Type for Object<'_> {
 // SAFETY: It is an object.
 unsafe impl Reference for Object<'_> {}
 
+// SAFETY: The class has the same keyword.
+unsafe impl Concrete for Object<'_> {
+    const CLASS: &'static str = "object";
+
+    fn boxed() -> &'static Boxed {
+        static BOXED: Boxed = Boxed::new();
+        &BOXED
+    }
+}
+
 /// A string.
 #[derive(Clone, Copy)]
 #[repr(transparent)]
@@ -195,6 +206,16 @@ unsafe impl Type for Str<'_> {
 
 // SAFETY: It is an object.
 unsafe impl Reference for Str<'_> {}
+
+// SAFETY: The class has the same keyword.
+unsafe impl Concrete for Str<'_> {
+    const CLASS: &'static str = "string";
+
+    fn boxed() -> &'static Boxed {
+        static BOXED: Boxed = Boxed::new();
+        &BOXED
+    }
+}
 
 // SAFETY: The method hands over a reference to an array, which can't move before the call returns.
 unsafe impl<T: Element> Type for &[T] {

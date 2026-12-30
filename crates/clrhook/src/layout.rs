@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use thiserror::Error;
 
+use crate::generic::Boxed;
 use crate::metadata::{self, ClassError, CsType, Layout, Program, is_open};
 use crate::object::Object;
 use crate::types::{Element, Scope, Type, Value};
@@ -194,6 +195,17 @@ impl<'a> Layouts<'a> {
         if self.is_new(view) {
             let result = locate(view, self.program);
             self.finish(view.class, result, view.fields);
+        }
+    }
+
+    /// Looks up the class of a value that can be of any.
+    pub(crate) fn find_boxed(&mut self, class: &str, boxed: &Boxed) {
+        if let Err(error) = boxed.find(class, self.program) {
+            let problem = format!("{class}: {error}");
+            // The declaration of the class can have the same problem.
+            if !self.problems.contains(&problem) {
+                self.problems.push(problem);
+            }
         }
     }
 

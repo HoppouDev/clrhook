@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::ops::ControlFlow;
 
-use clrhook::{Flow, Object, Slot, Str, class, hooks, new, value};
+use clrhook::{Flow, Generic as Any, Object, Slot, Str, class, hooks, new, value};
 
 value! {
     struct Vector3 = "System.Numerics.Vector3" {
@@ -318,6 +318,12 @@ hooks! {
     }
     "MyApp.News:Entities" => fn other_objects(_any: Object) -> ControlFlow<[Option<Str>; 1]> {
         ControlFlow::Break([None])
+    }
+    "MyApp.Methods:Loop" => fn no_parameter(_count: Any<i32>) {}
+    "MyApp.Generics:Narrow" => fn ref_struct(_value: Any<Object>) {}
+    "MyApp.Generics:Show" => fn missing_class(_value: Any<Hidden>) {}
+    "MyApp.Generics:Same" => fn no_generic(_value: Any<i32>) -> ControlFlow<i32> {
+        ControlFlow::Break(1)
     }
     "MyApp.Methods:Loop" => fn no_mistake(_count: i32) {}
 }

@@ -12,6 +12,7 @@ use clr_profiler_sys::{ClassID, CorElementType, Token};
 use thiserror::Error;
 
 use crate::body::branch;
+use crate::generic::Concrete;
 use crate::hook::{Flow, Outcome};
 use crate::layout::Layouts;
 use crate::metadata::{self, Argument, Class, ClassError, CsType, Field, Method, Program};
@@ -57,6 +58,8 @@ pub enum Kind {
     List(&'static List),
     /// It is there already as elements of an array, which the method makes for them.
     Row(&'static Row),
+    /// The method makes it as another type, and then checks whether that is a `T`.
+    Generic(&'static Boxing),
     /// The method calls a constructor.
     New(&'static Constructor),
 }
@@ -82,6 +85,14 @@ pub struct Row {
     count: usize,
     /// The size of one element.
     size: usize,
+}
+
+/// A value for a `T`.
+#[derive(Debug)]
+pub struct Boxing {
+    pub(crate) kind: Kind,
+    /// The type that it has, which is `object` for anything that is an object.
+    pub(crate) class: &'static str,
 }
 
 /// A class with one of its constructors or a struct, as `new!` declares it.
@@ -153,6 +164,8 @@ pub(crate) enum MakeError {
     },
     #[error("{0} is abstract, static, an interface or a delegate, so `new!` can't make one")]
     NoObjects(&'static str),
+    #[error("the `T` of the method can also be a `ref struct`, which never becomes an object")]
+    RefStruct,
     #[error("the method has no access to the constructor of {0}")]
     Hidden(&'static str),
     #[error(transparent)]
@@ -188,6 +201,9 @@ pub unsafe trait Made: Sized {
     /// Whether it is there already and has no objects in it.
     #[doc(hidden)]
     const PLAIN: bool = false;
+    /// Its C# type where that is a `T`, which only matters if it isn't an object.
+    #[doc(hidden)]
+    const CLASS: &'static str = "object";
 
     /// Returns whether it can become a value of this type.
     #[doc(hidden)]
@@ -301,6 +317,7 @@ impl<T: Made> Queue<T> {
 unsafe impl<T: Changeable> Made for T {
     const KIND: Kind = Kind::Value;
     const PLAIN: bool = <T as Element>::PLAIN;
+    const CLASS: &'static str = <T as Concrete>::CLASS;
 
     fn matches(cs_type: CsType<'_>) -> bool {
         <T as Type>::matches(cs_type)
@@ -323,6 +340,7 @@ unsafe impl<T: Changeable> Made for T {
 // SAFETY: A `bool` is a byte in C# as well.
 unsafe impl Made for bool {
     const KIND: Kind = Kind::Value;
+    const CLASS: &'static str = <Self as Concrete>::CLASS;
 
     fn matches(cs_type: CsType<'_>) -> bool {
         <Self as Type>::matches(cs_type)
@@ -647,7 +665,7 @@ impl Found<'_> {
 }
 
 /// Returns the token of a type for the code of a class.
-fn token(
+pub(crate) fn token(
     cs_type: CsType<'_>,
     user: Class<'_>,
     program: &Program,
@@ -724,6 +742,10 @@ impl Kind {
             Self::New(constructor) => constructor.variable(user, program),
             Self::List(list) => Ok(list.variable(cs_type, user, program)?.0),
             Self::Row(row) => row.variable(cs_type, user, program),
+            Self::Generic(boxing) => {
+                let made = program.find_argument(boxing.class)?;
+                boxing.kind.variable(made.cs_type(program), user, program)
+            }
             _ => Variable::address(program),
         }
     }
@@ -779,6 +801,15 @@ impl Kind {
             }
             Self::List(list) => code.extend(list.make(address, cs_type, user, program)?),
             Self::Row(row) => code.extend(row.make(address, cs_type, user, program)?),
+            Self::Generic(boxing) => {
+                let made = program.find_argument(boxing.class)?;
+                let made = made.cs_type(program);
+                code.extend(boxing.kind.make(address, made, user, program)?);
+                if !made.is_object() {
+                    code.push(Instruction::box_(class(made)?));
+                }
+                code.push(Instruction::unbox_any(class(cs_type)?));
+            }
             Self::New(constructor) => {
                 code.extend(constructor.make(address, user, program)?);
                 if cs_type.is_object() {

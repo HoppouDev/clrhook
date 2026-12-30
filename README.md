@@ -57,6 +57,7 @@ The function takes all of the method's parameters, after the object itself if th
 | any object that can be null | `Option`, such as `Option<Str>` |
 | `ref`, `out` or `in` | `&T` to read it, or `&Cell<T>` to change a number or struct |
 | number, `bool` or struct to change | `&mut T`, such as `&mut i32` |
+| type parameter, such as the `T` of `List<T>` | `Generic`, such as `Generic<i32>` |
 
 In an array or behind a reference, a `bool` is a `u8`, and objects are always an `Option`, as in `&[Option<Str>]`.
 
@@ -301,6 +302,26 @@ hooks! {
 The method and all later hooks get the new value, and the argument stays as it is if the hook doesn't call `set`.
 An `after` hook can take the result as a `Slot`, which unlike a `Break` lets the later hooks run.
 
+The same method runs for every `T` of a generic one, so a `Generic` checks on each call whether the value is of its type.
+An `Option` is `None` if it isn't:
+
+```rust
+use clrhook::{Generic, Object, Slot, Str, hooks};
+
+hooks! {
+    "System.Collections.Generic.List`1:Add" => fn on_add(
+        _list: Object, item: Slot<Option<Generic<Str>>, Generic<String>>,
+    ) {
+        if let Some(Generic(text)) = item.get() {
+            let new = text.to_string().to_uppercase();
+            item.set(Generic(new));
+        }
+    }
+}
+```
+
+A new value has to be a `T` as well, or else the method throws an `InvalidCastException`.
+
 An `after` hook can't change the arguments, and it doesn't run when the method ends with an exception.
 
 An `async` method returns its task as soon as it has to wait, so its `after` hooks run before the work is done.
@@ -343,8 +364,8 @@ You can then attach the corrected library.
 
 - The program must have loaded the assembly of a hooked class, which .NET does when it first uses something from it.
 - A method that is already running calls its hook from the next time on.
-- Parameters and results of a bare generic type such as `T` aren't possible, and neither are structs with such a type in them, such as `Span<T>`.
-  Other methods of generic classes are.
+- Structs with a type parameter in them aren't possible, such as `Span<T>`, and neither is a `T` that `allows ref struct`.
+- A `Generic<i32>` is an `int` but no enum, and an array or a `char` only arrives as `Generic<Object>`.
 - Fields can only be read, and only if they aren't static and their class isn't generic.
 - Structs with objects in them can only be changed as an argument or result, and not behind a `ref`.
   The method also needs access to the classes of these objects, so none of them can be private to another class.

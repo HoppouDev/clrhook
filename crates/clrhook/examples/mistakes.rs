@@ -1,6 +1,7 @@
 //! Hooks that don't fit the app of the end-to-end tests, each for another reason.
 
 use std::cell::Cell;
+use std::ops::ControlFlow;
 
 use clrhook::{Flow, Object, Str, class, hooks, value};
 
@@ -114,6 +115,12 @@ hooks! {
     "MyApp.Player:Greet" => fn no_struct(_player: NoStruct, _other: Object) {}
     "MyApp.Methods:Inner" => fn no_result(_number: i32) -> Flow {
         Flow::Skip
+    }
+    "MyApp.Methods:Divide" => fn other_result(_number: i32) -> ControlFlow<i64> {
+        ControlFlow::Break(1)
+    }
+    "MyApp.Methods:Loop" => fn needless_result(_count: i32) -> ControlFlow<i32> {
+        ControlFlow::Break(1)
     }
     after "MyApp.Methods:Divide" => fn wrong_result(_result: i64, _number: i32) {}
     after "MyApp.Methods:Loop" => fn too_late(_count: &mut i32) {}

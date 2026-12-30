@@ -187,6 +187,7 @@ static class Methods
         return (sbyte)number;
     }
 
+    internal static long Spare(int number) => number;
     internal static double Half(int number) => number / 2.0;
     internal static bool IsOdd(int number) => number % 2 != 0;
     internal static Color Paint(int number) => number > 100 ? Color.Green : Color.Red;

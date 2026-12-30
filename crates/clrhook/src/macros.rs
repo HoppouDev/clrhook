@@ -16,7 +16,18 @@
 /// }
 /// ```
 ///
-/// A hook that returns a [`Flow`](crate::Flow) decides whether the method runs, which must be one that returns nothing.
+/// A hook that returns a [`Flow`](crate::Flow) decides whether the method runs, if that returns nothing.
+/// For a method with a result, it returns a [`ControlFlow`](std::ops::ControlFlow), whose `Break` has the result for the caller:
+///
+/// ```
+/// use std::ops::ControlFlow;
+///
+/// clrhook::hooks! {
+///     "MyApp.Player:GetArmor" => fn on_armor(_player: clrhook::Object) -> ControlFlow<i32> {
+///         ControlFlow::Break(100)
+///     }
+/// }
+/// ```
 ///
 /// With `after` in front of the method, the function runs when the method returns.
 /// It takes the result first, unless there is none, and can change that but not the arguments:
@@ -56,19 +67,22 @@ macro_rules! hooks {
                 target: $target,
                 function: || {
                     extern "C" fn enter(
-                        $($parameter: <$type as $crate::Type>::Raw),*
+                        $($parameter: <$type as $crate::Type>::Raw,)*
+                        place: *mut (),
                     ) -> $crate::Flow {
-                        $crate::private::run($target, |_scope| {
+                        let hook = |_scope: $crate::private::Scope<'_>| {
                             // SAFETY: The method has a parameter that matches the type.
                             Ok($hook($(unsafe { <$type as $crate::Type>::load($parameter, _scope) }
                                 .ok_or(stringify!($parameter))?),*))
-                        })
+                        };
+                        // SAFETY: The method hands over the place of its result if the hook can skip it.
+                        unsafe { $crate::private::run($target, place, hook) }
                     }
                     enter as *const ()
                 },
                 parameters: &[$($crate::private::Parameter::new::<$type>(stringify!($type))),*],
                 after: $crate::hooks!(@after $($when)?),
-                can_skip: [$(<$outcome as $crate::private::Outcome>::CAN_SKIP,)? false][0],
+                skip: [$($crate::private::Skip::new::<$outcome>(stringify!($outcome)),)? None][0],
             }.checked()),+];
             // SAFETY: The runtime passes an interface to read and room for the object.
             unsafe { $crate::private::class_object(HOOKS, interface, object) }

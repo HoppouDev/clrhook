@@ -1,6 +1,7 @@
 //! Hooks for the app that the end-to-end tests attach to.
 
 use std::cell::Cell;
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -274,6 +275,35 @@ hooks! {
 
     after "MyApp.Methods:Strike" => fn after_strike(hit: Hit, _source: Player, amount: i32) {
         println!("hook: {} after {amount}", describe(hit));
+    }
+
+    "MyApp.Methods:Shrink" => fn on_shrink(number: i32) -> ControlFlow<i8> {
+        if number == 7 { ControlFlow::Break(-8) } else { ControlFlow::Continue(()) }
+    }
+
+    "MyApp.Methods:Half" => fn on_half(number: i32) -> ControlFlow<f64> {
+        if number == 7 { ControlFlow::Break(1e300) } else { ControlFlow::Continue(()) }
+    }
+
+    "MyApp.Methods:IsOdd" => fn on_is_odd(number: i32) -> ControlFlow<bool> {
+        if number == 7 { ControlFlow::Break(true) } else { ControlFlow::Continue(()) }
+    }
+
+    "MyApp.Methods:Paint" => fn on_paint(number: i32) -> ControlFlow<u8> {
+        if number == 7 { ControlFlow::Break(200) } else { ControlFlow::Continue(()) }
+    }
+
+    "MyApp.Methods:Place" => fn on_place(number: i32) -> ControlFlow<Position> {
+        if number == 7 {
+            ControlFlow::Break(Position { layer: 9, x: -0.5, y: -9 })
+        } else {
+            ControlFlow::Continue(())
+        }
+    }
+
+    "MyApp.Methods:Spare" => fn on_spare(number: i32) -> ControlFlow<i64> {
+        assert_ne!(number, 13, "bad luck");
+        ControlFlow::Break(i64::MIN)
     }
 
     after "MyApp.Methods:Shrink" => fn after_shrink(small: &mut i8, number: i32) {

@@ -122,6 +122,9 @@ static class Program
                     Console.WriteLine($"{Methods.Shrink(one)} {Methods.Half(one)} {Methods.IsOdd(one)} {Methods.Paint(one)} {Methods.Place(one)}");
                 }
                 break;
+            case "skipped results":
+                Console.WriteLine($"{Methods.Shrink(7)} {Methods.Half(7)} {Methods.IsOdd(7)} {Methods.Paint(7)} {Methods.Place(7)} {Methods.Spare(7)}");
+                break;
             case "async":
                 Console.WriteLine(Methods.Wait(4).Result);
                 break;
@@ -145,6 +148,7 @@ static class Program
             case "panic":
                 Methods.Panic(13);
                 Methods.Panic(14);
+                Console.WriteLine($"spared {Methods.Spare(13)}");
                 break;
             case "inline":
                 // The JIT inlines the method once it is hot, and it is then missing on the stack.

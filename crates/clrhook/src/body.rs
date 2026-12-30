@@ -13,7 +13,7 @@ pub(crate) struct Call {
     pub(crate) signature: Token,
     /// What puts the arguments of the function on the stack.
     pub(crate) loads: Vec<Instruction>,
-    /// Whether the function returns a [`Flow`](crate::Flow).
+    /// Whether the function decides whether the method runs.
     pub(crate) can_skip: bool,
 }
 
@@ -62,7 +62,9 @@ pub(crate) fn add_calls(
         if call.can_skip {
             // `Flow::Run` is 0.
             editor.insert_branch_before(next, Opcode::BRFALSE, next)?;
-            editor.insert_before(next, [Instruction::ret()])?;
+            // The hook has put the result into the variable.
+            let end = load.clone().into_iter().chain([Instruction::ret()]);
+            editor.insert_before(next, end)?;
         }
     }
     // The function is on the stack with its arguments.
@@ -198,6 +200,7 @@ mod tests {
             Opcode::CONV_I,
             Opcode::CALLI,
             Opcode::BRFALSE,
+            Opcode::LDLOC,
             Opcode::RET,
         ];
         let after = [
@@ -214,7 +217,7 @@ mod tests {
         // The jump leads past the first of both, which has 28 bytes.
         let method = Method::parse(&body).unwrap();
         assert_eq!(
-            format!("{:?}", method.instructions[6].operand),
+            format!("{:?}", method.instructions[7].operand),
             "ShortInlineBrTarget(28)"
         );
     }

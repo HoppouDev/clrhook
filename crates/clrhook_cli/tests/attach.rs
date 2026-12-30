@@ -502,6 +502,15 @@ fn changes_results_for_later_hooks_and_the_caller() {
 }
 
 #[test]
+fn returns_the_result_of_a_hook_that_skips_the_method() {
+    check_change(
+        "skipped results",
+        &["shrink 7", "7 3.5 True Red (1 7 2) 7"],
+        &["-8 1E+300 True Green (9 -0.5 -9) -9223372036854775808"],
+    );
+}
+
+#[test]
 fn changes_arguments_of_async_methods() {
     check_change("async", &["8"], &["hook: wait 4", "10"]);
 }
@@ -513,7 +522,9 @@ fn runs_the_method_when_its_hook_panics() {
         app.attach(&hooks).unwrap();
         let lines = app.run("panic");
         assert!(lines.concat().contains("bad luck"), "{lines:?}");
-        assert!(lines.ends_with(&["survived 13", "hook: 14"].map(str::to_owned)));
+        assert!(lines.contains(&"survived 13".to_owned()));
+        assert!(!lines.contains(&"survived 14".to_owned()));
+        assert_eq!(lines.last().unwrap(), "spared 13");
     });
 }
 
@@ -559,7 +570,9 @@ fn lists_every_mistake_and_takes_the_corrected_library() {
                 "MyApp.Methods:Team: the hook takes (&[Option<Unrelated>]), but the method takes (MyApp.Player[])",
                 "MyApp.Methods:Meet: the hook takes (Interface, Generic, Option<Object>), but the method takes (MyApp.Entity, MyApp.IEntity, object)",
                 "MyApp.Player:Greet: the hook takes (NoStruct, Object), but the method takes (MyApp.Player, MyApp.Player)",
-                "MyApp.Methods:Inner: a hook can only skip methods that return nothing, but this one returns string",
+                "MyApp.Methods:Inner: the hook returns Flow, which can't skip a method that returns string",
+                "MyApp.Methods:Divide: the hook returns ControlFlow<i64>, which can't skip a method that returns int",
+                "MyApp.Methods:Loop: the hook returns ControlFlow<i32>, which can't skip a method that returns void",
                 "MyApp.Methods:Divide: the hook takes (i64, i32), but after the method it takes (int, int) and can only change the result",
                 "MyApp.Methods:Loop: the hook takes (&mut i32), but after the method it takes (int) and can only change the result",
                 "MyApp.Methods:NameOf: the hook takes (&mut i32, Object), but after the method it takes (string, MyApp.Player) and can only change the result",

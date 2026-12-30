@@ -50,8 +50,8 @@ enum HookError {
     SeveralMethods(String),
     #[error("the method has no .NET code to change, like all abstract and native methods")]
     NoCode,
-    #[error("a hook can only skip methods that return nothing, but this one returns {0}")]
-    Skip(String),
+    #[error("the hook returns {0}, which can't skip a method that returns {1}")]
+    Skip(&'static str, String),
     #[error("`after` isn't possible for methods with tail calls")]
     TailCall,
     #[error("`after` isn't possible for runtime-async methods")]
@@ -141,10 +141,10 @@ fn new_code(
     hooks: &[&'static Hook],
 ) -> Result<Vec<u8>, metadata::Error> {
     let code = method.code(&program.runtime)?;
-    let (after, before): (Vec<_>, Vec<_>) = hooks.iter().partition(|hook| hook.after);
+    let (after, before): (Vec<&Hook>, Vec<&Hook>) = hooks.iter().partition(|hook| hook.after);
     let result = CsType::new(program, method.module, &method.result);
     let local = match result.local() {
-        Some(added) if !after.is_empty() => {
+        Some(added) if !after.is_empty() || before.iter().any(|hook| hook.skip.is_some()) => {
             let locals = MethodHeader::parse(code)?.local_var_sig_tok();
             let runtime = &program.runtime;
             let (index, locals) = method.module.add_local(runtime, locals, &added)?;
@@ -152,8 +152,8 @@ fn new_code(
         }
         _ => None,
     };
-    let index = local.map_or(0, |local| local.index);
-    let calls = |hooks: Vec<&&Hook>| -> Result<Vec<_>, CallError> {
+    let index = local.map(|local| local.index);
+    let calls = |hooks: Vec<&Hook>| -> Result<Vec<_>, CallError> {
         let calls = hooks.iter().map(|hook| call(hook, method, program, index));
         calls.collect()
     };
@@ -181,6 +181,9 @@ fn find_methods<'a>(
     for hook in hooks {
         for parameter in hook.parameters {
             (parameter.prepare)(&mut layouts);
+        }
+        if let Some(skip) = hook.skip {
+            (skip.prepare)(&mut layouts);
         }
         match find_method(hook, program) {
             Ok(method) => {
@@ -223,8 +226,10 @@ fn find_method<'a>(hook: &Hook, program: &'a Program) -> Result<Method<'a>, Hook
         return Err(HookError::SeveralMethods(several));
     }
     let result = CsType::new(program, method.module, &method.result);
-    if hook.can_skip && result.keyword() != Some("void") {
-        return Err(HookError::Skip(result.describe()));
+    if let Some(skip) = hook.skip
+        && !(skip.matches)(result)
+    {
+        return Err(HookError::Skip(skip.name, result.describe()));
     }
     let code = method.code(&program.runtime);
     let code = code.map_err(|_| HookError::NoCode)?;
@@ -275,16 +280,16 @@ fn fits(hook: &Hook, method: &Method<'_>, program: &Program) -> bool {
 
 /// Returns the call of a hook that fits, whose signature ECMA-335 encodes like that of a static method.
 ///
-/// `local` is the index of the variable for the result of the method, if the hook takes that.
+/// `local` is the index of the variable for the result of the method, if there is one.
 fn call(
     hook: &Hook,
     method: &Method<'_>,
     program: &Program,
-    local: u16,
+    local: Option<u16>,
 ) -> Result<Call, CallError> {
-    let count = compress_data(hook.parameters.len() as u32)
+    let count = compress_data(hook.parameters.len() as u32 + 1)
         .expect("a function should have fewer parameters than fit into 29 bits");
-    let result = if hook.can_skip {
+    let result = if hook.skip.is_some() {
         CorElementType::ELEMENT_TYPE_I4
     } else {
         CorElementType::ELEMENT_TYPE_VOID
@@ -292,6 +297,8 @@ fn call(
     let mut signature = vec![0];
     signature.extend(count);
     signature.push(result.0 as u8);
+    // Only a method that has a result hands one over, which then has its variable.
+    let index = local.unwrap_or_default();
     let mut loads = Vec::new();
     let types = handed_over(hook, method, program);
     for (parameter, (source, cs_type)) in hook.parameters.iter().zip(types) {
@@ -306,17 +313,22 @@ fn call(
         match (source, needs_address) {
             (Source::Argument(index), false) => loads.push(Instruction::ldarg(index)),
             (Source::Argument(index), true) => loads.push(Instruction::ldarga(index)),
-            (Source::Result, false) => loads.push(Instruction::ldloc(local)),
-            (Source::Result, true) => loads.push(Instruction::ldloca(local)),
+            (Source::Result, false) => loads.push(Instruction::ldloc(index)),
+            (Source::Result, true) => loads.push(Instruction::ldloca(index)),
         }
     }
+    // Last comes the place for the result of a skipped method, or null.
+    signature.push(CorElementType::ELEMENT_TYPE_I.0 as u8);
+    let place = local.filter(|_| hook.skip.is_some());
+    loads.push(place.map_or_else(|| Instruction::ldc_i4(0), Instruction::ldloca));
+    loads.push(Instruction::conv_u());
     Ok(Call {
         function: (hook.function)(),
         signature: method
             .module
             .signature_token(&program.runtime, &signature)?,
         loads,
-        can_skip: hook.can_skip,
+        can_skip: hook.skip.is_some(),
     })
 }
 

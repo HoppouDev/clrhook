@@ -111,7 +111,22 @@ hooks! {
 }
 ```
 
-After `Flow::Skip`, the later hooks of the method don't run either, and an `out` parameter keeps its old value.
+For a method that returns a number, `bool` or struct, the hook returns a `ControlFlow` from Rust's standard library.
+`Break` skips the method and has the result that the caller gets instead:
+
+```rust
+use std::ops::ControlFlow;
+
+use clrhook::{Object, hooks};
+
+hooks! {
+    "MyApp.Player:GetArmor" => fn on_armor(_player: Object) -> ControlFlow<i32> {
+        ControlFlow::Break(100) // `Continue(())` runs the method
+    }
+}
+```
+
+After a skipped method, its later hooks don't run either, and an `out` parameter keeps its old value.
 
 With `after` in front of the method, the function runs when the method returns, and takes the result before the parameters:
 
@@ -155,6 +170,7 @@ You can then attach the corrected library.
 - A method that is already running calls its hook from the next time on.
 - Parameters of a bare generic type such as `T` or of a generic struct such as `Span<T>` aren't possible, but other methods of generic classes are.
 - Fields can only be read, and only if they aren't static and their class isn't generic.
+- Methods that return objects or generic structs can't be skipped, and hooks can't change such results.
 - An `async` method returns its task as soon as it has to wait, so an `after` hook runs before the work is done.
 - `after` isn't possible for the runtime-async methods of .NET 11 and for methods with tail calls, which F# makes.
 - The runtime replaces some of its own methods with special machine code, such as `String.Length`, so their hooks never run.

@@ -171,6 +171,20 @@ hooks! {
 
 .NET checks the class of that object, so the method throws an `InvalidCastException` if it can't return such an object.
 
+A `ControlFlow<String>` makes a new C# string of the text:
+
+```rust
+use std::ops::ControlFlow;
+
+use clrhook::{Object, Str, hooks};
+
+hooks! {
+    after "MyApp.Player:GetTitle" => fn on_title(title: Str, _player: Object) -> ControlFlow<String> {
+        ControlFlow::Break(format!("the great {title}"))
+    }
+}
+```
+
 An `after` hook can't change the arguments, and it doesn't run when the method ends with an exception.
 
 Hooks run on the program's own threads, and the garbage collector waits for them.
@@ -199,7 +213,7 @@ You can then attach the corrected library.
 - A method that is already running calls its hook from the next time on.
 - Parameters of a bare generic type such as `T` or of a generic struct such as `Span<T>` aren't possible, but other methods of generic classes are.
 - Fields can only be read, and only if they aren't static and their class isn't generic.
-- Hooks can't change results that are generic structs, and can't make new objects.
+- Hooks can't change results that are generic structs, and can't make new objects other than strings.
 - An `async` method returns its task as soon as it has to wait, so an `after` hook runs before the work is done.
 - `after` isn't possible for the runtime-async methods of .NET 11 and for methods with tail calls, which F# makes.
 - The runtime replaces some of its own methods with special machine code, such as `String.Length`, so their hooks never run.

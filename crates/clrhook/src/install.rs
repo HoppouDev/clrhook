@@ -10,7 +10,7 @@ use clr_profiler_sys::{
 use thiserror::Error;
 
 use crate::body::{Call, ResultLocal, add_calls, has_tail_call};
-use crate::hook::{Hook, Kind, Parameter};
+use crate::hook::{Hook, Kind, Parameter, TEXT_LEN};
 use crate::layout::Layouts;
 use crate::metadata::{self, ClassError, CsType, Method, Program};
 use crate::object::{OBJECT, STRING_LEN, STRING_TEXT};
@@ -151,15 +151,17 @@ fn new_code(
         } else {
             method.result_signature
         };
+        // The address of a text goes into a second variable, because the first one is for objects.
+        let added = [added, &[CorElementType::ELEMENT_TYPE_I.0 as u8]];
         let locals = MethodHeader::parse(code)?.local_var_sig_tok();
         let runtime = &program.runtime;
-        let (index, locals) = method.module.add_local(runtime, locals, added)?;
+        let (index, locals) = method.module.add_locals(runtime, locals, &added)?;
         Some(ResultLocal { index, locals })
     } else {
         None
     };
     let index = local.map(|local| local.index);
-    let calls = |hooks: Vec<&Hook>| -> Result<Vec<_>, CallError> {
+    let calls = |hooks: Vec<&Hook>| -> Result<Vec<_>, metadata::Error> {
         let calls = hooks.iter().map(|hook| call(hook, method, program, index));
         calls.collect()
     };
@@ -292,7 +294,7 @@ fn call(
     method: &Method<'_>,
     program: &Program,
     local: Option<u16>,
-) -> Result<Call, CallError> {
+) -> Result<Call, metadata::Error> {
     let count = compress_data(hook.parameters.len() as u32 + 1)
         .expect("a function should have fewer parameters than fit into 29 bits");
     let result = if hook.skip.is_some() {
@@ -325,15 +327,29 @@ fn call(
     }
     // Last comes the place for a result from the hook, or null.
     signature.push(CorElementType::ELEMENT_TYPE_I.0 as u8);
-    let place = local.filter(|_| hook.skip.is_some());
+    let kind = hook.skip.map_or(Kind::Run, |skip| skip.kind);
+    let place = match kind {
+        Kind::Run | Kind::Nothing => None,
+        Kind::Value | Kind::Object => local,
+        Kind::Text => local.map(|index| index + 1),
+    };
     loads.push(place.map_or_else(|| Instruction::ldc_i4(0), Instruction::ldloca));
     loads.push(Instruction::conv_u());
     let (module, runtime) = (method.module, &program.runtime);
-    let skip = match hook.skip.map(|skip| skip.kind) {
-        None | Some(Kind::Run) => None,
-        Some(Kind::Nothing) => Some(Vec::new()),
-        Some(Kind::Value) => Some(vec![Instruction::ldloc(index)]),
-        Some(Kind::Object) => {
+    let skip = match kind {
+        Kind::Run => None,
+        Kind::Nothing => Some(Vec::new()),
+        Kind::Value => Some(vec![Instruction::ldloc(index)]),
+        Kind::Text => Some(vec![
+            Instruction::ldloc(index + 1),
+            Instruction::ldc_i4((TEXT_LEN * size_of::<u16>()) as i32),
+            Instruction::add(),
+            Instruction::ldc_i4(0),
+            Instruction::ldloc(index + 1),
+            Instruction::ldind_i4(),
+            Instruction::newobj(module.string_constructor(runtime)?),
+        ]),
+        Kind::Object => {
             let class = module.type_token(runtime, method.result_signature)?;
             Some(vec![
                 Instruction::ldloc(index),

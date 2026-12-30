@@ -23,6 +23,9 @@ const TYPE_SPEC: u8 = 0x1b;
 /// The flag of the methods that .NET 11 calls runtime-async.
 const RUNTIME_ASYNC: u32 = 0x2000;
 
+/// The signature of `String(char*, int, int)`, which is a method of an object with three parameters and no result.
+const STRING_CONSTRUCTOR: &[u8] = &[0x20, 3, 0x01, 0x0f, 0x03, 0x08, 0x08];
+
 /// Metadata that can't be read.
 #[derive(Debug, Error)]
 pub(crate) enum Error {
@@ -32,6 +35,8 @@ pub(crate) enum Error {
     Signature(#[from] clr_profiler_il::Error),
     #[error("clrhook doesn't know how this version of .NET keeps classes")]
     Classes,
+    #[error("the assembly doesn't say where it has its strings from")]
+    NoCore,
 }
 
 /// The reasons why a name doesn't lead to one class.
@@ -403,12 +408,12 @@ impl Module {
         }
     }
 
-    /// Adds a type to the local variables of a method, and returns its index and a token for all of them.
-    pub(crate) fn add_local(
+    /// Adds types to the local variables of a method, and returns the index of the first and a token for all.
+    pub(crate) fn add_locals(
         &self,
         runtime: &ICorProfilerInfo10,
         locals: Token,
-        added: &[u8],
+        added: &[&[u8]],
     ) -> Result<(u16, Token), Error> {
         let invalid = || clr_profiler_il::Error::from(ErrorKind::InvalidSignature);
         let kind = CorCallingConvention::IMAGE_CEE_CS_CALLCONV_LOCAL_SIG.bits();
@@ -427,9 +432,9 @@ impl Module {
         let old = old.strip_prefix(&[kind]).ok_or_else(invalid)?;
         let (count, len) = uncompress_data(old).ok_or_else(invalid)?;
         let mut signature = vec![kind];
-        signature.extend(compress_data(count + 1).ok_or_else(invalid)?);
+        signature.extend(compress_data(count + added.len() as u32).ok_or_else(invalid)?);
         signature.extend(&old[len..]);
-        signature.extend(added);
+        signature.extend(added.concat());
         Ok((count as u16, self.signature_token(runtime, &signature)?))
     }
 
@@ -462,6 +467,75 @@ impl Module {
         })?;
         Ok(Token::from_raw(token))
     }
+
+    /// Returns a token for the constructor of a string from its text, a start and a length.
+    pub(crate) fn string_constructor(&self, runtime: &ICorProfilerInfo10) -> Result<Token, Error> {
+        let emit: IMetaDataEmit = open_metadata(runtime, self.id, CorOpenFlags::ofWrite)?;
+        let string = match self.find("System.String") {
+            Some(class) => class.token,
+            None => {
+                let (scope, name) = (self.core_scope()?, to_utf16("System.String"));
+                let mut token = 0;
+                // SAFETY: The name ends with a null, and there is room for the token.
+                check("DefineTypeRefByName", unsafe {
+                    emit.DefineTypeRefByName(scope, name.as_ptr(), &mut token)
+                })?;
+                token
+            }
+        };
+        let (name, mut token) = (to_utf16(".ctor"), 0);
+        let len = STRING_CONSTRUCTOR.len() as ULONG;
+        // SAFETY: The name ends with a null, the signature has this length, and there is room for the token.
+        check("DefineMemberRef", unsafe {
+            let signature = STRING_CONSTRUCTOR.as_ptr();
+            emit.DefineMemberRef(string, name.as_ptr(), signature, len, &mut token)
+        })?;
+        // SAFETY: The module is from the runtime, and nothing else changes its metadata meanwhile.
+        check("ApplyMetaData", unsafe { runtime.ApplyMetaData(self.id) })?;
+        Ok(Token::from_raw(token))
+    }
+
+    /// Returns the assembly in which the module finds the base class of everything, and so also strings.
+    fn core_scope(&self) -> Result<mdToken, Error> {
+        let types = self.tokens("EnumTypeRefs", |list, token, count| {
+            // SAFETY: There is room for one type and the count.
+            unsafe { self.import.EnumTypeRefs(list, token, 1, count) }
+        })?;
+        for token in types {
+            let mut scope = 0;
+            let name = read_name("GetTypeRefProps", |name, len| {
+                // SAFETY: The buffer has this length, and there is room for the scope.
+                unsafe {
+                    self.import
+                        .GetTypeRefProps(token, &mut scope, name, len, ptr::null_mut())
+                }
+            })?;
+            if matches!(&*name, "System.Object" | "System.ValueType") {
+                return Ok(scope);
+            }
+        }
+        Err(Error::NoCore)
+    }
+
+    /// Collects the tokens that `next` puts into its second argument, until it counts none.
+    fn tokens(
+        &self,
+        call: &'static str,
+        mut next: impl FnMut(&mut HCORENUM, &mut mdToken, &mut ULONG) -> HRESULT,
+    ) -> Result<Vec<mdToken>, CallError> {
+        let (mut list, mut tokens) = (ptr::null(), Vec::new());
+        let result = loop {
+            let (mut token, mut count) = (0, 0);
+            let result = check(call, next(&mut list, &mut token, &mut count));
+            if result.is_err() || count == 0 {
+                break result;
+            }
+            tokens.push(token);
+        };
+        // SAFETY: The list is from the same metadata and isn't used any more.
+        unsafe { self.import.CloseEnum(list) };
+        result.map(|()| tokens)
+    }
 }
 
 impl PartialEq for Module {
@@ -474,10 +548,14 @@ impl<'a> Class<'a> {
     /// Returns every overload of a method that the class doesn't inherit.
     pub(crate) fn methods(self, name: &str) -> Result<Vec<Method<'a>>, Error> {
         let (import, name) = (&self.module.import, to_utf16(name));
-        let tokens = self.tokens("EnumMethodsWithName", |list, token, count| {
-            // SAFETY: The name ends with a null, and there is room for one method and the count.
-            unsafe { import.EnumMethodsWithName(list, self.token, name.as_ptr(), token, 1, count) }
-        })?;
+        let tokens = self
+            .module
+            .tokens("EnumMethodsWithName", |list, token, count| {
+                // SAFETY: The name ends with a null, and there is room for one method and the count.
+                unsafe {
+                    import.EnumMethodsWithName(list, self.token, name.as_ptr(), token, 1, count)
+                }
+            })?;
         tokens.into_iter().map(|token| self.method(token)).collect()
     }
 
@@ -580,10 +658,14 @@ impl<'a> Class<'a> {
             return None;
         }
         let (import, name) = (&self.module.import, to_utf16("value__"));
-        let tokens = self.tokens("EnumFieldsWithName", |list, token, count| {
-            // SAFETY: The name ends with a null, and there is room for one field and the count.
-            unsafe { import.EnumFieldsWithName(list, self.token, name.as_ptr(), token, 1, count) }
-        });
+        let tokens = self
+            .module
+            .tokens("EnumFieldsWithName", |list, token, count| {
+                // SAFETY: The name ends with a null, and there is room for one field and the count.
+                unsafe {
+                    import.EnumFieldsWithName(list, self.token, name.as_ptr(), token, 1, count)
+                }
+            });
         match self.module.field_props(*tokens.ok()?.first()?).ok()? {
             (_, TypeSignature::Primitive(element)) => Some(keyword(element)),
             _ => None,
@@ -604,26 +686,6 @@ impl<'a> Class<'a> {
             )
         })?;
         Ok(id)
-    }
-
-    /// Collects the tokens that `next` puts into its second argument, until it counts none.
-    fn tokens(
-        self,
-        call: &'static str,
-        mut next: impl FnMut(&mut HCORENUM, &mut mdToken, &mut ULONG) -> HRESULT,
-    ) -> Result<Vec<mdToken>, CallError> {
-        let (mut list, mut tokens) = (ptr::null(), Vec::new());
-        let result = loop {
-            let (mut token, mut count) = (0, 0);
-            let result = check(call, next(&mut list, &mut token, &mut count));
-            if result.is_err() || count == 0 {
-                break result;
-            }
-            tokens.push(token);
-        };
-        // SAFETY: The list is from the same metadata and isn't used any more.
-        unsafe { self.module.import.CloseEnum(list) };
-        result.map(|()| tokens)
     }
 }
 

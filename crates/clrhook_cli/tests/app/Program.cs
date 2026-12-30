@@ -138,6 +138,10 @@ static class Program
                     Console.WriteLine("no player");
                 }
                 break;
+            case "new strings":
+                Console.WriteLine($"'{Methods.Motto(0)}' {Methods.Motto(1).Replace('\0', '0')} {Methods.Motto(2).Length} {Methods.Motto(3)}");
+                Console.WriteLine($"{Methods.Echo(5)} {Methods.Any(5)} '{Environment.OSVersion.ServicePack}' {Methods.Echoes()}");
+                break;
             case "async":
                 Console.WriteLine(Methods.Wait(4).Result);
                 break;

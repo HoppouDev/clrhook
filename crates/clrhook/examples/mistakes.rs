@@ -132,6 +132,9 @@ hooks! {
     ) -> ControlFlow<Option<Unrelated>> {
         ControlFlow::Break(None)
     }
+    "MyApp.Methods:IsRed" => fn no_text(_color: u8) -> ControlFlow<String> {
+        ControlFlow::Break(String::new())
+    }
     after "MyApp.Methods:Divide" => fn wrong_result(_result: i64, _number: i32) {}
     after "MyApp.Methods:Loop" => fn too_late(_count: &mut i32) {}
     after "MyApp.Methods:NameOf" => fn no_value(_name: &mut i32, _player: Object) {}

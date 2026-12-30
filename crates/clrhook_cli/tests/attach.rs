@@ -528,6 +528,18 @@ fn replaces_results_by_other_objects() {
 }
 
 #[test]
+fn makes_new_strings_during_garbage_collections() {
+    check_change(
+        "new strings",
+        &["'Grüße' Grüße 5 Grüße", "5 6 5 '' 160000"],
+        &[
+            "'' Grüße, 世界 😀0! 500000 Grüße",
+            "<5 6> text 5 'from Rust' 0",
+        ],
+    );
+}
+
+#[test]
 fn changes_arguments_of_async_methods() {
     check_change("async", &["8"], &["hook: wait 4", "10"]);
 }
@@ -592,6 +604,7 @@ fn lists_every_mistake_and_takes_the_corrected_library() {
                 "MyApp.Methods:Loop: the hook returns ControlFlow<i32>, which isn't possible for a method that returns void",
                 "MyApp.Methods:Strike: the hook returns ControlFlow<Option<WrongHit>>, which isn't possible for a method that returns MyApp.Hit",
                 "MyApp.Methods:NameOf: the hook returns ControlFlow<Option<Unrelated>>, which isn't possible for a method that returns string",
+                "MyApp.Methods:IsRed: the hook returns ControlFlow<String>, which isn't possible for a method that returns bool",
                 "MyApp.Methods:Divide: the hook takes (i64, i32), but after the method it takes (int, int) and can only change the result",
                 "MyApp.Methods:Loop: the hook takes (&mut i32), but after the method it takes (int) and can only change the result",
                 "MyApp.Methods:NameOf: the hook takes (&mut i32, Object), but after the method it takes (string, MyApp.Player) and can only change the result",

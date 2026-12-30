@@ -199,6 +199,31 @@ static class Methods
     internal static string? Title(Player player, string? fallback) => fallback;
     internal static Player Clone(Player player, string name) => new(name);
 
+    internal static string Motto(int number) => "Grüße";
+    internal static string Echo(int number) => $"{number} {number + 1}";
+    internal static object Any(int number) => number;
+
+    // Makes strings on some threads, while others force garbage collections.
+    internal static int Echoes()
+    {
+        int wrong = 0;
+        Parallel.For(0, 8, worker =>
+        {
+            for (int i = 0; i < 20_000; i++)
+            {
+                if (Echo(i) != $"<{i} {i + 1}>")
+                {
+                    Interlocked.Increment(ref wrong);
+                }
+                if (i % 200 == 0)
+                {
+                    GC.Collect(0);
+                }
+            }
+        });
+        return wrong;
+    }
+
     // It has local variables of its own, also one of the type that it returns.
     internal static Hit Strike(Player source, int amount)
     {

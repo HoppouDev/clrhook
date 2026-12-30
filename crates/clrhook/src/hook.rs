@@ -1,5 +1,6 @@
 //! Hooks as `hooks!` declares them, and what runs when a method calls one.
 
+use std::cell::RefCell;
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -119,6 +120,18 @@ pub enum Kind {
     Value,
     /// An object, whose class the method has to check.
     Object,
+    /// The address of a text, of which the method has to make a string.
+    Text,
+}
+
+/// How many units of UTF-16 the length in front of a text takes.
+pub(crate) const TEXT_LEN: usize = 2;
+
+thread_local! {
+    /// The text that a hook of this thread has returned last, with its length in front.
+    ///
+    /// The method makes a string of it before the thread can run another hook.
+    static TEXT: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
 }
 
 /// What a hook can return.
@@ -126,7 +139,8 @@ pub enum Kind {
     message = "a hook can't return `{Self}`",
     note = "it returns nothing, or a `Flow` to decide whether the method runs",
     note = "for a method with a result, it returns a `ControlFlow` with a number, `bool` or type from `value!`",
-    note = "for a method that returns an object, it returns a `ControlFlow` with an `Option`, as in `ControlFlow<Option<Str>>`"
+    note = "for a method that returns an object, it returns a `ControlFlow` with an `Option`, as in `ControlFlow<Option<Str>>`",
+    note = "for a method that returns a string, `ControlFlow<String>` makes a new one"
 )]
 pub trait Outcome {
     /// What it has for the caller of the method.
@@ -215,6 +229,35 @@ impl<T: Reference> Outcome for ControlFlow<Option<T>> {
     }
 }
 
+impl Outcome for ControlFlow<String> {
+    const KIND: Kind = Kind::Text;
+
+    fn matches(result: CsType<'_>) -> bool {
+        matches!(result.keyword(), Some("string" | "object"))
+    }
+
+    unsafe fn flow(self, place: *mut ()) -> Flow {
+        let text = self.map_break(|text| TEXT.with_borrow_mut(|buffer| keep(&text, buffer)));
+        // SAFETY: The caller guarantees room for the address.
+        unsafe { write(text, place) }
+    }
+}
+
+/// Puts a text into a buffer, in the way that the method expects it, and returns its address.
+///
+/// # Panics
+///
+/// Panics if the text is longer than a string can be.
+fn keep(text: &str, buffer: &mut Vec<u16>) -> *const u16 {
+    buffer.clear();
+    buffer.extend([0; TEXT_LEN]);
+    buffer.extend(text.encode_utf16());
+    let len = i32::try_from(buffer.len() - TEXT_LEN).expect("the text should fit into a string");
+    // SAFETY: The buffer starts with room for the length.
+    unsafe { buffer.as_mut_ptr().cast::<i32>().write_unaligned(len) };
+    buffer.as_ptr()
+}
+
 impl Outcome for ControlFlow<bool> {
     const KIND: Kind = Kind::Value;
 
@@ -246,4 +289,19 @@ pub fn run(
         }
     }));
     flow.unwrap_or(Flow::Run)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_a_text_behind_its_length() {
+        let mut buffer = vec![7; 9];
+        let address = keep("a\0😀", &mut buffer);
+        assert_eq!(buffer, [4, 0, 0x61, 0, 0xd83d, 0xde00]);
+        assert_eq!(address, buffer.as_ptr());
+        keep("", &mut buffer);
+        assert_eq!(buffer, [0, 0]);
+    }
 }

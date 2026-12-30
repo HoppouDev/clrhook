@@ -373,6 +373,32 @@ hooks! {
         ControlFlow::Break(Some(name))
     }
 
+    "MyApp.Methods:Motto" => fn on_motto(number: i32) -> ControlFlow<String> {
+        if number == 0 { ControlFlow::Break(String::new()) } else { ControlFlow::Continue(()) }
+    }
+
+    after "MyApp.Methods:Motto" => fn after_motto(motto: Str, number: i32) -> ControlFlow<String> {
+        match number {
+            1 => ControlFlow::Break(format!("{motto}, 世界 😀\0!")),
+            2 => ControlFlow::Break(motto.to_string().repeat(100_000)),
+            _ => ControlFlow::Continue(()),
+        }
+    }
+
+    after "MyApp.Methods:Echo" => fn after_echo(echo: Str, _number: i32) -> ControlFlow<String> {
+        ControlFlow::Break(format!("<{echo}>"))
+    }
+
+    "MyApp.Methods:Any" => fn on_any(number: i32) -> ControlFlow<String> {
+        ControlFlow::Break(format!("text {number}"))
+    }
+
+    after "System.OperatingSystem:get_ServicePack" => fn after_service_pack(
+        _pack: Str, _system: Object,
+    ) -> ControlFlow<String> {
+        ControlFlow::Break("from Rust".to_owned())
+    }
+
     after "MyApp.Methods:First" => fn after_first(first: &Cell<i32>, _numbers: Object) {
         first.set(first.get() + 100);
     }

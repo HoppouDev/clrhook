@@ -46,6 +46,7 @@ Then the installation adds the call to a copy of the method's code: the argument
 After the call of a hook that can skip, the method returns unless the hook says `Flow::Run`.
 Every hook gets one more argument at the end, the place where it writes the result for the caller, which is null if there is none.
 An object from there passes a `castclass` before the method returns it, because Rust can't check interfaces and generic classes.
+For a new string, the hook leaves the address of its text there and the method calls the constructor, because only .NET code may make objects.
 An `after` hook is called before every `ret`.
 The result waits in a new local variable meanwhile, because nothing on the stack has an address, and the method returns what is in there after the hooks.
 The default managed calling convention of that `calli` equals the C calling convention for the types in use, and doesn't tell the garbage collector that it may run.

@@ -23,7 +23,8 @@ impl Report {
 
     pub(crate) fn add(&self, problem: &dyn Display) {
         if self.write(problem).is_err() {
-            eprintln!("clrhook: {problem}");
+            // Nobody may read it any more, and `eprintln!` would panic then.
+            let _ = writeln!(io::stderr(), "clrhook: {problem}");
         }
     }
 
@@ -31,5 +32,36 @@ impl Report {
         let file = self.file.as_ref().ok_or(io::ErrorKind::NotFound)?;
         // The file has to exist already, so a wrong name creates nothing.
         writeln!(File::options().append(true).open(file)?, "{problem}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::env;
+    use std::process::Command;
+
+    use super::*;
+
+    /// Tells the test that it runs in a process of its own.
+    const ALONE: &str = "CLRHOOK_TEST_ALONE";
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri can't start processes")]
+    fn goes_on_when_nobody_reads_the_problems() {
+        if env::var_os(ALONE).is_some() {
+            Report::new(&[]).add(&"a problem");
+            return;
+        }
+        let (reader, writer) = io::pipe().unwrap();
+        drop(reader);
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["goes_on_when_nobody_reads_the_problems", "--nocapture"])
+            .env(ALONE, "1")
+            .stderr(writer)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains("1 passed"), "{text}");
     }
 }

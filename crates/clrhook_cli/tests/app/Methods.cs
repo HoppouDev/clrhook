@@ -180,6 +180,7 @@ static class Methods
     internal static string? NameOf(Player? player) => player?.Name;
     internal static bool IsRed(Color color) => color == Color.Red;
     internal static ref int First(int[] numbers) => ref numbers[0];
+    internal static ref readonly int Last(ref readonly int other, int[] numbers) => ref numbers[^1];
     internal static Vector3 Scale(Vector3 vector, float factor) => vector * factor;
     internal static Big Grow(long number) => new(number, new(1, 2, 3), true);
 

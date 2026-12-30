@@ -213,6 +213,10 @@ delegate! {
     struct NoDelegate = "MyApp.Player" => fn() {}
 }
 
+delegate! {
+    struct WrongChange = "MyApp.Change" => fn(_number: &Cell<i32>, _place: &Cell<WrongFields>) {}
+}
+
 hooks! {
     "MyApp.Methods.Pick" => fn no_colon(_number: i32) {}
     "MyApp.Nobody:Pick" => fn no_class(_number: i32) {}
@@ -344,6 +348,14 @@ hooks! {
     "MyApp.Delegates:Apply" => fn no_delegate_result(_change: Slot<Object, NoResult>, _number: i32) {}
     "MyApp.Delegates:Either" => fn no_delegate_type(_is_new: bool) -> ControlFlow<NoDelegate> {
         ControlFlow::Break(NoDelegate)
+    }
+    "MyApp.Methods:References" => fn changed_in(
+        _number: &Cell<i32>, _result: &f64, _position: &Cell<WrongFields>, _text: &Option<Str>, _color: &u8,
+    ) {}
+    "MyApp.Methods:Last" => fn changed_ref_readonly(_other: &Cell<i32>, _numbers: Object) {}
+    after "MyApp.Methods:Last" => fn changed_result(_last: &Cell<i32>, _other: &i32, _numbers: Object) {}
+    "MyApp.Delegates:Changing" => fn changed_in_delegate() -> ControlFlow<WrongChange> {
+        ControlFlow::Break(WrongChange)
     }
     "MyApp.Methods:Loop" => fn no_mistake(_count: i32) {}
 }

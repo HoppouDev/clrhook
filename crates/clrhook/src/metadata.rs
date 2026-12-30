@@ -38,6 +38,12 @@ const RUNTIME_ASYNC: u32 = 0x2000;
 /// The flag of a type parameter that says `allows ref struct`.
 const ALLOWS_REF_STRUCT: u32 = 0x20;
 
+/// The attributes by which the compiler marks an `in` and a `ref readonly`.
+const READ_ONLY: [&str; 2] = [
+    "System.Runtime.CompilerServices.IsReadOnlyAttribute",
+    "System.Runtime.CompilerServices.RequiresLocationAttribute",
+];
+
 /// The built-in types by their number in ECMA-335, with their C# keywords and their classes.
 const KEYWORDS: [(u8, &str, &str); 17] = [
     (0x01, "void", "System.Void"),
@@ -142,6 +148,8 @@ pub(crate) struct Method<'a> {
     pub(crate) result: TypeSignature,
     /// The bytes of the result's type in the signature, without modifiers.
     pub(crate) result_signature: Vec<u8>,
+    /// Whether the result and then each parameter is a `ref` that nothing may write to.
+    pub(crate) read_only: Vec<bool>,
     attributes: u32,
     /// Whether the code returns what is in the task that the method returns.
     pub(crate) is_runtime_async: bool,
@@ -186,6 +194,8 @@ pub struct CsType<'a> {
     signature: &'a TypeSignature,
     /// What each `T` of a class in the signature stands for, as far as that is known.
     types: &'a [Argument<'a>],
+    /// Whether it is a `ref` that nothing may write to.
+    is_read_only: bool,
 }
 
 impl Program {
@@ -772,19 +782,37 @@ impl Module {
 
     /// Returns the text that an attribute of a method starts with.
     pub(crate) fn attribute_text(&self, method: mdMethodDef, name: &str) -> Option<String> {
+        parse_attribute_text(self.attribute(method, name)?)
+    }
+
+    /// Returns whether a parameter is an `in` or a `ref readonly`, where the result has the number 0.
+    fn is_read_only(&self, method: mdMethodDef, number: usize) -> bool {
+        let mut parameter = 0;
+        // SAFETY: There is room for the parameter, without which the call fails.
+        let result = unsafe {
+            self.import
+                .GetParamForMethodIndex(method, number as ULONG, &mut parameter)
+        };
+        check("GetParamForMethodIndex", result).is_ok()
+            && READ_ONLY
+                .iter()
+                .any(|name| self.attribute(parameter, name).is_some())
+    }
+
+    /// Returns the data of an attribute.
+    fn attribute(&self, owner: mdToken, name: &str) -> Option<&[u8]> {
         let (name, mut data, mut len) = (to_utf16(name), ptr::null_mut(), 0);
         // SAFETY: The name ends with a null, and there is room for the data and its length.
         let result = unsafe {
             self.import
-                .GetCustomAttributeByName(method, name.as_ptr(), &mut data, &mut len)
+                .GetCustomAttributeByName(owner, name.as_ptr(), &mut data, &mut len)
         };
         // Without the attribute, the call succeeds and leaves everything as it is.
         if check("GetCustomAttributeByName", result).is_err() || data.is_null() {
             return None;
         }
         // SAFETY: The call has returned the data with its length, which lives as long as the module.
-        let data = unsafe { slice::from_raw_parts(data.cast::<u8>(), len as usize) };
-        parse_attribute_text(data)
+        Some(unsafe { slice::from_raw_parts(data.cast::<u8>(), len as usize) })
     }
 
     /// Returns the bytes of the type behind a token.
@@ -1072,8 +1100,12 @@ impl<'a> Class<'a> {
             return Err(clr_profiler_il::Error::from(ErrorKind::InvalidSignature).into());
         };
         let mut parameters = signature.parameters;
+        let mut read_only: Vec<_> = (0..=parameters.len())
+            .map(|number| self.module.is_read_only(token, number))
+            .collect();
         if attributes & CorMethodAttr::mdStatic.bits() == 0 {
             parameters.insert(0, self.this()?);
+            read_only.insert(1, false);
         }
         Ok(Method {
             class: self,
@@ -1082,6 +1114,7 @@ impl<'a> Class<'a> {
             parameters,
             result: signature.return_type,
             result_signature: result_signature.to_vec(),
+            read_only,
             attributes,
             is_runtime_async: flags & RUNTIME_ASYNC != 0,
         })
@@ -1288,11 +1321,21 @@ impl<'a> Method<'a> {
     /// Returns the types of its parameters without that of `this`.
     pub(crate) fn describe_parameters(&self, program: &Program) -> String {
         let is_static = self.attributes & CorMethodAttr::mdStatic.bits() != 0;
-        let parameters = self.parameters.iter().skip(usize::from(!is_static));
-        let names: Vec<_> = parameters
-            .map(|one| CsType::new(program, self.class.module, one).describe())
-            .collect();
+        let parameters = self.types(program).skip(1 + usize::from(!is_static));
+        let names: Vec<_> = parameters.map(CsType::describe).collect();
         names.join(", ")
+    }
+
+    /// Returns the types of its result and then of all parameters.
+    pub(crate) fn types<'b>(
+        &'b self,
+        program: &'b Program,
+    ) -> impl Iterator<Item = CsType<'b>> + 'b {
+        let all = iter::once(&self.result).chain(&self.parameters);
+        all.zip(&self.read_only).map(|(one, is_read_only)| CsType {
+            is_read_only: *is_read_only,
+            ..CsType::new(program, self.class.module, one)
+        })
     }
 
     /// Returns the same code as that of a method which takes nothing and returns a value of this type.
@@ -1311,6 +1354,7 @@ impl<'a> Method<'a> {
             parameters: Vec::new(),
             result_signature: value.cs_type(program).encode(user)?,
             result: value.signature,
+            read_only: vec![false],
             attributes: self.attributes,
             is_runtime_async: false,
         })
@@ -1464,6 +1508,7 @@ impl<'a> CsType<'a> {
                 module,
                 signature,
                 types,
+                is_read_only: false,
             },
         }
     }
@@ -1479,6 +1524,11 @@ impl<'a> CsType<'a> {
             TypeSignature::ByRef(target) => Some(self.part(target)),
             _ => None,
         }
+    }
+
+    /// Returns the type behind a `ref` or `out`, which can be changed there.
+    pub(crate) fn referenced_to_change(self) -> Option<Self> {
+        self.referenced().filter(|_| !self.is_read_only)
     }
 
     /// Returns the type of the elements of an array with one dimension.
@@ -1643,6 +1693,9 @@ impl<'a> CsType<'a> {
             TypeSignature::Primitive(element) => keyword(*element).to_owned(),
             TypeSignature::Class { token, .. } => name(*token),
             TypeSignature::Pointer(target) => format!("{}*", describe(target)),
+            TypeSignature::ByRef(target) if self.is_read_only => {
+                format!("ref readonly {}", describe(target))
+            }
             TypeSignature::ByRef(target) => format!("ref {}", describe(target)),
             TypeSignature::Vector(element) => format!("{}[]", describe(element)),
             TypeSignature::Array { element, rank, .. } => {

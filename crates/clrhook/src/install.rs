@@ -428,15 +428,15 @@ fn handed_over<'a>(
     method: &'a Method<'_>,
     program: &'a Program,
 ) -> Vec<(Source, CsType<'a>)> {
-    let cs_type = |signature| CsType::new(program, method.class.module, signature);
-    let result = cs_type(&method.result);
-    let has_result = hook.after && result.keyword() != Some("void");
-    let arguments = method.parameters.iter().map(cs_type);
-    has_result
-        .then_some((Source::Result, result))
+    let sources = [Source::Result]
         .into_iter()
-        .chain((0..).map(Source::Argument).zip(arguments))
-        .collect()
+        .chain((0..).map(Source::Argument));
+    let all = sources.zip(method.types(program));
+    all.filter(|(source, cs_type)| match source {
+        Source::Result => hook.after && cs_type.keyword() != Some("void"),
+        Source::Argument(_) => true,
+    })
+    .collect()
 }
 
 fn describe(hook: &Hook, methods: &[Method<'_>], program: &Program) -> String {

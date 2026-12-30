@@ -65,7 +65,10 @@ impl Delegate {
         for one in [&invoke.result].into_iter().chain(parameters) {
             signature.extend(made.parameter(program, one).encode(user)?);
         }
-        let method = user.static_method(&signature)?;
+        let mut method = user.static_method(&signature)?;
+        // The signature says nothing about `in`, and the delegate has one more parameter for itself.
+        method.read_only.clone_from(&invoke.read_only);
+        method.read_only.remove(1);
         let result = CsType::new(program, user.module, &method.result);
         let skip = self.hook.skip.filter(|skip| (skip.matches)(result));
         if !fits(&self.hook, &method, program) || skip.is_none() {

@@ -299,7 +299,7 @@ unsafe impl<T: Value> Type for &Cell<T> {
     const RAW: &'static [u8] = ADDRESS;
 
     fn matches(cs_type: CsType<'_>) -> bool {
-        cs_type.referenced().is_some_and(T::fits)
+        cs_type.referenced_to_change().is_some_and(T::fits)
     }
 
     fn prepare(layouts: &mut Layouts<'_>) {

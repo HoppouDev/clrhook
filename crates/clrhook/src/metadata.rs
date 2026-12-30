@@ -317,7 +317,10 @@ impl Program {
                 ..element
             });
         }
-        if let Some((element, _, class)) = KEYWORDS.iter().find(|(_, one, _)| *one == name) {
+        if let Some((element, _, class)) = KEYWORDS
+            .iter()
+            .find(|(_, one, class)| [*one, *class].contains(&name))
+        {
             return Ok(Argument {
                 module: self.find_core(class)?.module,
                 signature: TypeSignature::Primitive(*element),
@@ -1667,15 +1670,33 @@ impl<'a> CsType<'a> {
     /// Returns whether it is the struct with this full name, which has its types if it is generic.
     #[must_use]
     pub fn is_struct_named(self, name: &str) -> bool {
-        let (class_name, _) = split_arguments(name);
-        let in_any_assembly = name.split_once('!').map_or(name, |(_, name)| name);
-        self.is_struct()
-            // An open type is described as `T`, which can also be the name of a class.
-            && !self.is_open()
-            && self.describe() == in_any_assembly
-            && self
-                .class()
-                .is_some_and(|class| self.program.find_all(class_name).contains(&class))
+        let named = || self.program.find_argument(name);
+        self.is_struct() && named().is_ok_and(|one| self.is_same(one.cs_type(self.program)))
+    }
+
+    /// Returns whether two types are the same, where one with a `T` equals none.
+    fn is_same(self, other: CsType<'_>) -> bool {
+        match (self.signature, other.signature) {
+            (TypeSignature::Vector(one), TypeSignature::Vector(two)) => {
+                self.part(one).is_same(other.part(two))
+            }
+            (TypeSignature::Primitive(one), TypeSignature::Primitive(two)) => one == two,
+            (
+                TypeSignature::GenericInstance { arguments, .. },
+                TypeSignature::GenericInstance {
+                    arguments: others, ..
+                },
+            ) => {
+                let mut pairs = arguments.iter().zip(others);
+                self.class().is_some_and(|one| other.class() == Some(one))
+                    && arguments.len() == others.len()
+                    && pairs.all(|(one, two)| self.part(one).is_same(other.part(two)))
+            }
+            (TypeSignature::Class { .. }, TypeSignature::Class { .. }) => {
+                self.class().is_some_and(|one| other.class() == Some(one))
+            }
+            _ => false,
+        }
     }
 
     /// Returns whether every object of this type is one of the class with this full name.

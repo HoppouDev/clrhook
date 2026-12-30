@@ -60,7 +60,7 @@ value! {
 }
 
 value! {
-    struct Entry = "System.Collections.Generic.KeyValuePair`2<MyApp.Position, MyApp.Color>" {
+    struct Entry = "System.Collections.Generic.KeyValuePair`2<MyApp!MyApp.Position,MyApp.Color>" {
         key: Position,
         value: u8,
     }
@@ -209,7 +209,7 @@ fn describe(hit: Hit) -> String {
 static CHECKS: AtomicU32 = AtomicU32::new(0);
 
 value! {
-    struct Tag<'call> = "System.ValueTuple`2<System.Nullable`1<int>, string>" {
+    struct Tag<'call> = "System.ValueTuple`2<System.Nullable`1<System.Int32>,string>" {
         text = "Item2": Option<Str<'call>>,
         number = "Item1": MaybeInt,
     }

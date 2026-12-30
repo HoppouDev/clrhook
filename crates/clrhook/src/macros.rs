@@ -237,7 +237,7 @@ macro_rules! class {
 /// }
 /// ```
 ///
-/// The name of a generic struct ends with the number of its types and then has them, which can't be generic themselves:
+/// The name of a generic struct ends with the number of its types and then has them, as in ``System.ValueTuple`2<int, string[]>``:
 ///
 /// ```
 /// clrhook::value! {

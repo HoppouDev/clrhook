@@ -8,13 +8,14 @@ use clr_profiler_il::{
 use clr_profiler_sys::{
     COR_FIELD_OFFSET, COR_PRF_MODULE_FLAGS, ClassID, CorCallingConvention, CorElementType,
     CorMethodAttr, CorOpenFlags, CorTypeAttr, HCORENUM, HRESULT, ICorProfilerInfo10,
-    ICorProfilerModuleEnum, IMetaDataEmit, IMetaDataImport, IUnknown, Interface, ModuleID, Token,
-    ULONG, WCHAR, mdFieldDef, mdMethodDef, mdToken, mdTypeDef,
+    ICorProfilerModuleEnum, IMetaDataAssemblyEmit, IMetaDataAssemblyImport, IMetaDataEmit,
+    IMetaDataImport, IUnknown, Interface, ModuleID, Token, ULONG, WCHAR, mdFieldDef, mdMethodDef,
+    mdToken, mdTypeDef,
 };
 use thiserror::Error;
 
 use crate::object::base_class;
-use crate::runtime::{CallError, check, own};
+use crate::runtime::{CallError, check, own, query};
 
 /// The runtime allows no longer names, including the null at the end.
 const MAX_NAME: usize = 1024;
@@ -60,8 +61,10 @@ pub(crate) enum Error {
     Classes,
     #[error("the assembly doesn't say where it has its strings from")]
     NoCore,
-    #[error("hooks can't change a {0}, because clrhook can't check the class of {1} in it")]
-    Unchecked(String, String),
+    #[error("there is no class for the type {0}, or several assemblies have one")]
+    Unknown(String),
+    #[error(transparent)]
+    Class(#[from] ClassError),
 }
 
 /// The reasons why a name doesn't lead to one class.
@@ -71,8 +74,8 @@ pub(crate) enum ClassError {
     None(String),
     #[error("several assemblies have the class, so put one of them and `!` in front of it: {0}")]
     Several(String),
-    #[error("a type in `<>` can't be generic itself: {0}")]
-    Nested(String),
+    #[error("{0} is generic, so add its types, as in `{0}<int>`")]
+    NoTypes(String),
     #[error("the metadata of the class can't be read: {0}")]
     Metadata(#[from] CallError),
 }
@@ -103,11 +106,14 @@ pub(crate) struct Instance<'a> {
     arguments: Vec<Argument<'a>>,
 }
 
-/// A type that a generic class has been given, with the module whose tokens the signature uses.
-struct Argument<'a> {
-    class: Class<'a>,
+/// A type that a generic class has been given.
+#[derive(Clone)]
+pub(crate) struct Argument<'a> {
+    /// The module whose tokens the signature uses.
     module: &'a Module,
     signature: TypeSignature,
+    /// What each `T` in the signature stands for.
+    types: Vec<Argument<'a>>,
 }
 
 /// A method with the types of its parameters, where `this` comes first, and of its result.
@@ -136,6 +142,8 @@ pub(crate) struct Field<'a> {
     pub(crate) name: String,
     pub(crate) signature: TypeSignature,
     pub(crate) offset: usize,
+    /// What each `T` in the signature stands for.
+    types: Vec<Argument<'a>>,
 }
 
 /// A C# type as a signature mentions it.
@@ -148,6 +156,8 @@ pub struct CsType<'a> {
     program: &'a Program,
     module: &'a Module,
     signature: &'a TypeSignature,
+    /// What each `T` of a class in the signature stands for, as far as that is known.
+    types: &'a [Argument<'a>],
 }
 
 impl Program {
@@ -182,38 +192,54 @@ impl Program {
         }
     }
 
-    /// Finds the same class together with its types, as in ``System.ValueTuple`2<int, MyApp.Color>``.
+    /// Finds the same class together with its types, as in ``System.ValueTuple`2<int, MyApp.Color[]>``.
     pub(crate) fn find_instance(&self, name: &str) -> Result<Instance<'_>, ClassError> {
         let (class, arguments) = split_arguments(name);
+        let arguments = arguments.into_iter().map(|name| self.find_argument(name));
         Ok(Instance {
             class: self.find(class)?,
-            arguments: arguments
-                .map(|name| self.find_argument(name))
-                .collect::<Result<_, _>>()?,
+            arguments: arguments.collect::<Result<_, _>>()?,
         })
     }
 
     fn find_argument(&self, name: &str) -> Result<Argument<'_>, ClassError> {
-        if name.contains(['<', '>']) {
-            return Err(ClassError::Nested(name.to_owned()));
-        }
-        if let Some((element, _, class)) = KEYWORDS.iter().find(|(_, one, _)| *one == name) {
-            let class = self.find(class)?;
+        if let Some(element) = name.strip_suffix("[]") {
+            let element = self.find_argument(element)?;
             return Ok(Argument {
-                class,
-                module: class.module,
-                signature: TypeSignature::Primitive(*element),
+                signature: TypeSignature::Vector(element.signature.into()),
+                ..element
             });
         }
-        let class = self.find(name)?;
-        let signature = TypeSignature::Class {
-            value_type: class.is_struct()?,
-            token: Token::from_raw(class.token),
+        if let Some((element, _, class)) = KEYWORDS.iter().find(|(_, one, _)| *one == name) {
+            return Ok(Argument {
+                module: self.find(class)?.module,
+                signature: TypeSignature::Primitive(*element),
+                types: Vec::new(),
+            });
+        }
+        if is_open(name) {
+            return Err(ClassError::NoTypes(name.to_owned()));
+        }
+        let Instance { class, arguments } = self.find_instance(name)?;
+        let (value_type, token) = (class.is_struct()?, Token::from_raw(class.token));
+        let signature = if arguments.is_empty() {
+            TypeSignature::Class { value_type, token }
+        } else {
+            // The types can be from other modules, whose tokens this signature can't use.
+            let parameters = (0..arguments.len() as u32).map(|index| {
+                let method = false;
+                TypeSignature::GenericParameter { method, index }
+            });
+            TypeSignature::GenericInstance {
+                value_type,
+                token,
+                arguments: parameters.collect(),
+            }
         };
         Ok(Argument {
-            class,
             module: class.module,
             signature,
+            types: arguments,
         })
     }
 
@@ -256,7 +282,7 @@ impl Program {
     ///
     /// Only threads after [`enter`](crate::runtime::enter) may load one, or else the program crashes.
     pub(crate) fn layout<'a>(&'a self, instance: &Instance<'a>) -> Result<Layout<'a>, Error> {
-        let first = instance.load(&self.runtime)?;
+        let first = instance.load(self)?;
         let mut layout = Layout {
             id: first,
             size: offsets(&self.runtime, first)?.0,
@@ -286,7 +312,7 @@ impl Program {
                 for field in offsets(&self.runtime, id)?.1 {
                     let mut field = module.field(&field)?;
                     if id == first {
-                        instance.fill_in(&mut field);
+                        field.types.clone_from(&instance.arguments);
                     }
                     layout.fields.push(field);
                 }
@@ -396,37 +422,6 @@ impl Module {
         Ok(format!("{}+{name}", self.class_name(outer)?))
     }
 
-    /// Writes a type like C# does.
-    pub(crate) fn describe(&self, signature: &TypeSignature) -> String {
-        let name = |token| self.class_name(token).unwrap_or_else(|_| "?".to_owned());
-        match signature {
-            TypeSignature::Primitive(element) => keyword(*element).to_owned(),
-            TypeSignature::Class { token, .. } => name(*token),
-            TypeSignature::Pointer(target) => format!("{}*", self.describe(target)),
-            TypeSignature::ByRef(target) => format!("ref {}", self.describe(target)),
-            TypeSignature::Vector(element) => format!("{}[]", self.describe(element)),
-            TypeSignature::Array { element, rank, .. } => {
-                let commas = ",".repeat((*rank as usize).saturating_sub(1));
-                format!("{}[{commas}]", self.describe(element))
-            }
-            TypeSignature::GenericParameter { .. } => "T".to_owned(),
-            TypeSignature::GenericInstance {
-                token, arguments, ..
-            } => {
-                format!("{}<{}>", name(*token), self.describe_all(arguments))
-            }
-            TypeSignature::FunctionPointer(_) => "delegate*".to_owned(),
-            TypeSignature::Modifier { element, .. } | TypeSignature::Pinned(element) => {
-                self.describe(element)
-            }
-        }
-    }
-
-    fn describe_all(&self, signatures: &[TypeSignature]) -> String {
-        let names: Vec<_> = signatures.iter().map(|one| self.describe(one)).collect();
-        names.join(", ")
-    }
-
     /// Returns the class behind a token for a generic one with its types.
     fn generic_class(&self, token: Token) -> Option<Token> {
         let (mut signature, mut len) = (ptr::null(), 0);
@@ -455,6 +450,7 @@ impl Module {
             name: property.unwrap_or(&name).to_owned(),
             signature,
             offset: field.ulOffset as usize,
+            types: Vec::new(),
         })
     }
 
@@ -543,6 +539,30 @@ impl Module {
         check("GetTokenFromTypeSpec", unsafe {
             emit.GetTokenFromTypeSpec(signature.as_ptr(), len, &mut token)
         })?;
+        Ok(Token::from_raw(token))
+    }
+
+    /// Returns a token for a class of another module, which this one gets if it has none.
+    fn import(&self, runtime: &ICorProfilerInfo10, class: Class<'_>) -> Result<Token, CallError> {
+        let emit: IMetaDataEmit = open_metadata(runtime, self.id, CorOpenFlags::ofWrite)?;
+        let assembly: IMetaDataAssemblyEmit = query("QueryInterface", &emit)?;
+        let from = class.module;
+        let from_assembly: IMetaDataAssemblyImport = query("QueryInterface", &from.import)?;
+        let mut token = 0;
+        // SAFETY: All interfaces are alive, the hash may be left out, and there is room for the token.
+        check("DefineImportType", unsafe {
+            emit.DefineImportType(
+                from_assembly.as_raw().as_ptr().cast(),
+                ptr::null(),
+                0,
+                from.import.as_raw().as_ptr().cast(),
+                class.token,
+                assembly.as_raw().as_ptr().cast(),
+                &mut token,
+            )
+        })?;
+        // SAFETY: The module is from the runtime, and nothing else changes its metadata meanwhile.
+        check("ApplyMetaData", unsafe { runtime.ApplyMetaData(self.id) })?;
         Ok(Token::from_raw(token))
     }
 
@@ -775,23 +795,18 @@ impl<'a> Class<'a> {
 }
 
 impl<'a> Instance<'a> {
-    fn load(&self, runtime: &ICorProfilerInfo10) -> Result<ClassID, CallError> {
+    fn load(&self, program: &Program) -> Result<ClassID, Error> {
         let arguments = self.arguments.iter();
         let arguments: Vec<_> = arguments
-            .map(|one| one.class.load(runtime, &[]))
+            .map(|one| CsType::with_types(program, one.module, &one.signature, &one.types).load())
             .collect::<Result<_, _>>()?;
-        self.class.load(runtime, &arguments)
+        Ok(self.class.load(&program.runtime, &arguments)?)
     }
+}
 
-    /// Gives a field the type that its `T` stands for.
-    fn fill_in(&self, field: &mut Field<'a>) {
-        let TypeSignature::GenericParameter { index, .. } = field.signature else {
-            return;
-        };
-        if let Some(argument) = self.arguments.get(index as usize) {
-            field.module = argument.module;
-            field.signature = argument.signature.clone();
-        }
+impl Field<'_> {
+    pub(crate) fn cs_type<'a>(&'a self, program: &'a Program) -> CsType<'a> {
+        CsType::with_types(program, self.module, &self.signature, &self.types)
     }
 }
 
@@ -812,27 +827,52 @@ impl<'a> CsType<'a> {
     pub(crate) fn new(
         program: &'a Program,
         module: &'a Module,
-        mut signature: &'a TypeSignature,
+        signature: &'a TypeSignature,
     ) -> Self {
-        // Modifiers such as that of `in` only matter to compilers.
-        while let TypeSignature::Modifier { element, .. } = signature {
-            signature = element;
-        }
-        Self {
-            program,
-            module,
-            signature,
+        Self::with_types(program, module, signature, &[])
+    }
+
+    /// Returns a type in which each `T` stands for one of the given types.
+    fn with_types(
+        program: &'a Program,
+        module: &'a Module,
+        signature: &'a TypeSignature,
+        types: &'a [Argument<'a>],
+    ) -> Self {
+        match signature {
+            // Modifiers such as that of `in` only matter to compilers.
+            TypeSignature::Modifier { element, .. } => {
+                Self::with_types(program, module, element, types)
+            }
+            TypeSignature::GenericParameter {
+                method: false,
+                index,
+            } if let Some(argument) = types.get(*index as usize) => {
+                let Argument {
+                    module,
+                    signature,
+                    types,
+                } = argument;
+                Self::with_types(program, module, signature, types)
+            }
+            _ => Self {
+                program,
+                module,
+                signature,
+                types,
+            },
         }
     }
 
-    pub(crate) fn describe(self) -> String {
-        self.module.describe(self.signature)
+    /// Returns a type that is part of this one.
+    fn part(self, signature: &'a TypeSignature) -> Self {
+        Self::with_types(self.program, self.module, signature, self.types)
     }
 
     /// Returns the type behind a `ref`, `out` or `in`.
     pub(crate) fn referenced(self) -> Option<Self> {
         match self.signature {
-            TypeSignature::ByRef(target) => Some(Self::new(self.program, self.module, target)),
+            TypeSignature::ByRef(target) => Some(self.part(target)),
             _ => None,
         }
     }
@@ -840,7 +880,7 @@ impl<'a> CsType<'a> {
     /// Returns the type of the elements of an array with one dimension.
     pub(crate) fn element(self) -> Option<Self> {
         match self.signature {
-            TypeSignature::Vector(element) => Some(Self::new(self.program, self.module, element)),
+            TypeSignature::Vector(element) => Some(self.part(element)),
             _ => None,
         }
     }
@@ -854,51 +894,62 @@ impl<'a> CsType<'a> {
         }
     }
 
-    /// Returns the class of an object or of a struct, where a built-in type has one as well.
-    fn any_class(self) -> Option<Class<'a>> {
-        let TypeSignature::Primitive(element) = self.signature else {
-            return self.class();
-        };
-        let (.., name) = KEYWORDS.iter().find(|(one, ..)| one == element)?;
-        self.program.find(name).ok()
-    }
-
     /// Returns the class of a struct together with its types.
-    fn instance(self) -> Option<Instance<'a>> {
+    fn instance(self) -> Result<Instance<'a>, Error> {
         let arguments = match self.signature {
             TypeSignature::GenericInstance { arguments, .. } => &arguments[..],
             _ => &[],
         };
-        let arguments = arguments.iter().map(|signature| {
-            Some(Argument {
-                class: Self::new(self.program, self.module, signature).any_class()?,
-                module: self.module,
-                signature: signature.clone(),
-            })
+        let arguments = arguments.iter().map(|one| {
+            let CsType {
+                module,
+                signature,
+                types,
+                ..
+            } = self.part(one);
+            let (signature, types) = (signature.clone(), types.to_vec());
+            Argument {
+                module,
+                signature,
+                types,
+            }
         });
-        Some(Instance {
-            class: self.class()?,
-            arguments: arguments.collect::<Option<_>>()?,
+        let class = self.class();
+        Ok(Instance {
+            class: class.ok_or_else(|| Error::Unknown(self.describe()))?,
+            arguments: arguments.collect(),
         })
     }
 
-    /// Returns the places of all objects in a struct, each with the signature of its type.
-    ///
-    /// The signatures are for this module, which can't name every class of another one.
+    /// Makes the program load the class of the type, and returns its ID.
+    fn load(self) -> Result<ClassID, Error> {
+        let program = self.program;
+        match self.signature {
+            TypeSignature::Class { .. } | TypeSignature::GenericInstance { .. } => {
+                self.instance()?.load(program)
+            }
+            TypeSignature::Primitive(_) => {
+                let named = KEYWORDS
+                    .iter()
+                    .find(|(_, one, _)| Some(*one) == self.keyword());
+                let (.., name) = named.ok_or_else(|| Error::Unknown(self.describe()))?;
+                Ok(program.find(name)?.load(&program.runtime, &[])?)
+            }
+            // The runtime can't look up arrays, but in memory a struct is the same for all objects.
+            _ => Ok(program.find("System.Object")?.load(&program.runtime, &[])?),
+        }
+    }
+
+    /// Returns the types of all objects in a struct with their places.
     pub(crate) fn objects(self, module: &Module) -> Result<Vec<(usize, Vec<u8>)>, Error> {
         let mut objects = Vec::new();
         if !self.is_struct() {
             return Ok(objects);
         }
-        let unchecked = |what| Error::Unchecked(self.describe(), what);
-        let instance = self.instance();
-        let instance = instance.ok_or_else(|| unchecked("everything".to_owned()))?;
-        for field in self.program.layout(&instance)?.fields {
-            let cs_type = CsType::new(self.program, field.module, &field.signature);
+        for field in self.program.layout(&self.instance()?)?.fields {
+            let cs_type = field.cs_type(self.program);
             if cs_type.is_object() {
-                let signature = encode(cs_type.signature, field.module == module);
-                let signature = signature.ok_or_else(|| unchecked(field.name.clone()))?;
-                objects.push((field.offset, signature));
+                objects.push((field.offset, cs_type.encode(module)?));
             }
             let inner = cs_type.objects(module)?.into_iter();
             objects.extend(inner.map(|(offset, one)| (field.offset + offset, one)));
@@ -906,16 +957,122 @@ impl<'a> CsType<'a> {
         Ok(objects)
     }
 
+    /// Returns the bytes of the type in a signature of a module, which learns about classes that it doesn't know.
+    pub(crate) fn encode(self, module: &Module) -> Result<Vec<u8>, Error> {
+        let invalid = || clr_profiler_il::Error::from(ErrorKind::InvalidSignature);
+        let number = |number: usize| compress_data(number as u32).ok_or_else(invalid);
+        let class = |value_type: bool, token| -> Result<Vec<u8>, Error> {
+            let token = if self.module == module {
+                token
+            } else {
+                let class = self.class();
+                let class = class.ok_or_else(|| Error::Unknown(self.describe()))?;
+                module.import(&self.program.runtime, class)?
+            };
+            let kind = if value_type {
+                CorElementType::ELEMENT_TYPE_VALUETYPE
+            } else {
+                CorElementType::ELEMENT_TYPE_CLASS
+            };
+            let token = compress_token(token).ok_or_else(invalid)?;
+            Ok([vec![kind.0 as u8], token].concat())
+        };
+        let part = |kind: CorElementType, part| -> Result<Vec<u8>, Error> {
+            Ok([vec![kind.0 as u8], self.part(part).encode(module)?].concat())
+        };
+        match self.signature {
+            TypeSignature::Primitive(element) => Ok(vec![*element]),
+            TypeSignature::Class { value_type, token } => class(*value_type, *token),
+            TypeSignature::Pointer(target) => part(CorElementType::ELEMENT_TYPE_PTR, target),
+            TypeSignature::ByRef(target) => part(CorElementType::ELEMENT_TYPE_BYREF, target),
+            TypeSignature::Vector(element) => part(CorElementType::ELEMENT_TYPE_SZARRAY, element),
+            TypeSignature::Array { element, rank, .. } => {
+                let mut bytes = part(CorElementType::ELEMENT_TYPE_ARRAY, element)?;
+                bytes.extend(number(*rank as usize)?);
+                // C# gives no sizes, and says of each dimension that it starts at 0.
+                bytes.push(0);
+                bytes.extend(number(*rank as usize)?);
+                bytes.extend(iter::repeat_n(0, *rank as usize));
+                Ok(bytes)
+            }
+            TypeSignature::GenericParameter { method, index } => {
+                let kind = if *method {
+                    CorElementType::ELEMENT_TYPE_MVAR
+                } else {
+                    CorElementType::ELEMENT_TYPE_VAR
+                };
+                Ok([vec![kind.0 as u8], number(*index as usize)?].concat())
+            }
+            TypeSignature::GenericInstance {
+                value_type,
+                token,
+                arguments,
+            } => {
+                let mut bytes = vec![CorElementType::ELEMENT_TYPE_GENERICINST.0 as u8];
+                bytes.extend(class(*value_type, *token)?);
+                bytes.extend(number(arguments.len())?);
+                for argument in arguments {
+                    bytes.extend(self.part(argument).encode(module)?);
+                }
+                Ok(bytes)
+            }
+            _ => Err(Error::Unknown(self.describe())),
+        }
+    }
+
+    /// Writes the type like C# does, except for the number of types in the name of a generic one.
+    pub(crate) fn describe(self) -> String {
+        let describe = |part| self.part(part).describe();
+        let name = |token| {
+            let name = self.module.class_name(token);
+            name.unwrap_or_else(|_| "?".to_owned())
+        };
+        match self.signature {
+            TypeSignature::Primitive(element) => keyword(*element).to_owned(),
+            TypeSignature::Class { token, .. } => name(*token),
+            TypeSignature::Pointer(target) => format!("{}*", describe(target)),
+            TypeSignature::ByRef(target) => format!("ref {}", describe(target)),
+            TypeSignature::Vector(element) => format!("{}[]", describe(element)),
+            TypeSignature::Array { element, rank, .. } => {
+                let commas = ",".repeat((*rank as usize).saturating_sub(1));
+                format!("{}[{commas}]", describe(element))
+            }
+            TypeSignature::GenericParameter { .. } => "T".to_owned(),
+            TypeSignature::GenericInstance {
+                token, arguments, ..
+            } => {
+                let arguments: Vec<_> = arguments.iter().map(describe).collect();
+                format!("{}<{}>", name(*token), arguments.join(", "))
+            }
+            TypeSignature::FunctionPointer(_) => "delegate*".to_owned(),
+            TypeSignature::Modifier { element, .. } | TypeSignature::Pinned(element) => {
+                describe(element)
+            }
+        }
+    }
+
+    /// Returns whether it has a `T` that can stand for several types.
+    fn is_open(self) -> bool {
+        match self.signature {
+            TypeSignature::GenericParameter { .. } => true,
+            TypeSignature::GenericInstance { arguments, .. } => {
+                arguments.iter().any(|one| self.part(one).is_open())
+            }
+            TypeSignature::Vector(part)
+            | TypeSignature::Pointer(part)
+            | TypeSignature::Array { element: part, .. } => self.part(part).is_open(),
+            _ => false,
+        }
+    }
+
     /// Returns whether it is the struct with this full name, which has its types if it is generic.
     #[must_use]
     pub fn is_struct_named(self, name: &str) -> bool {
         let (class_name, _) = split_arguments(name);
         let in_any_assembly = name.split_once('!').map_or(name, |(_, name)| name);
-        // An open type is described as `T`, which can also be the name of a class.
-        let is_open = matches!(self.signature, TypeSignature::GenericInstance { arguments, .. }
-            if arguments.iter().any(|one| matches!(one, TypeSignature::GenericParameter { .. })));
         self.is_struct()
-            && !is_open
+            // An open type is described as `T`, which can also be the name of a class.
+            && !self.is_open()
             && self.describe() == in_any_assembly
             && self
                 .class()
@@ -1020,13 +1177,31 @@ fn offsets(
     Ok((size as usize, fields))
 }
 
+/// Returns whether the name of a generic class lacks its types, whose number it ends with, as in ``List`1``.
+pub(crate) fn is_open(name: &str) -> bool {
+    name.contains('`') && !name.contains('<')
+}
+
 /// Splits the name of a generic class from those of its types, which are missing for any other.
-fn split_arguments(name: &str) -> (&str, impl Iterator<Item = &str>) {
-    let (class, arguments) = match name.split_once('<') {
-        Some((class, rest)) => (class, Some(rest.strip_suffix('>').unwrap_or(rest))),
-        None => (name, None),
+fn split_arguments(name: &str) -> (&str, Vec<&str>) {
+    let Some((class, rest)) = name.split_once('<') else {
+        return (name, Vec::new());
     };
-    (class, arguments.into_iter().flat_map(|all| all.split(", ")))
+    let rest = rest.strip_suffix('>').unwrap_or(rest);
+    let (mut arguments, mut depth, mut start) = (Vec::new(), 0, 0);
+    for (index, one) in rest.char_indices() {
+        match one {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            ',' if depth == 0 => {
+                arguments.push(rest[start..index].trim());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    arguments.push(rest[start..].trim());
+    (class, arguments)
 }
 
 /// Parses the signature of a type, which only fields have on its own.
@@ -1035,44 +1210,6 @@ fn parse_type(signature: &[u8]) -> Result<TypeSignature, clr_profiler_il::Error>
         Signature::Field(signature) => Ok(signature),
         _ => Err(ErrorKind::InvalidSignature.into()),
     }
-}
-
-/// Returns the bytes of a type in a signature, unless it has a `T` or needs tokens that the module doesn't have.
-fn encode(signature: &TypeSignature, has_tokens: bool) -> Option<Vec<u8>> {
-    let kind = |value_type| {
-        if value_type {
-            CorElementType::ELEMENT_TYPE_VALUETYPE.0 as u8
-        } else {
-            CorElementType::ELEMENT_TYPE_CLASS.0 as u8
-        }
-    };
-    let mut bytes = Vec::new();
-    match signature {
-        TypeSignature::Primitive(element) => bytes.push(*element),
-        TypeSignature::Class { value_type, token } if has_tokens => {
-            bytes.push(kind(*value_type));
-            bytes.extend(compress_token(*token)?);
-        }
-        TypeSignature::Vector(element) => {
-            bytes.push(CorElementType::ELEMENT_TYPE_SZARRAY.0 as u8);
-            bytes.extend(encode(element, has_tokens)?);
-        }
-        TypeSignature::GenericInstance {
-            value_type,
-            token,
-            arguments,
-        } if has_tokens => {
-            bytes.push(CorElementType::ELEMENT_TYPE_GENERICINST.0 as u8);
-            bytes.push(kind(*value_type));
-            bytes.extend(compress_token(*token)?);
-            bytes.extend(compress_data(arguments.len() as u32)?);
-            for argument in arguments {
-                bytes.extend(encode(argument, has_tokens)?);
-            }
-        }
-        _ => return None,
-    }
-    Some(bytes)
 }
 
 /// Returns the bytes of the result's type in the signature of a method, without modifiers.
@@ -1155,15 +1292,11 @@ mod tests {
     }
 
     #[test]
-    fn encodes_types_like_the_compiler() {
-        // `Dictionary<string, Player[]>`, `int[]` and `List<T>`.
-        let dictionary = [0x15, 0x12, 0x09, 2, 0x0e, 0x1d, 0x12, 0x0c];
-        let parsed = parse_type(&dictionary).unwrap();
-        assert_eq!(encode(&parsed, true).as_deref(), Some(&dictionary[..]));
-        assert_eq!(encode(&parsed, false), None);
-        let numbers = parse_type(&[0x1d, 0x08]).unwrap();
-        assert_eq!(encode(&numbers, false), Some(vec![0x1d, 0x08]));
-        let open = parse_type(&[0x15, 0x12, 0x09, 1, 0x13, 0]).unwrap();
-        assert_eq!(encode(&open, true), None);
+    fn splits_names_between_their_own_types() {
+        let nested = "System.ValueTuple`2<System.Nullable`1<int>, A`2<B, C[]>[]>";
+        let expected = vec!["System.Nullable`1<int>", "A`2<B, C[]>[]"];
+        assert_eq!(split_arguments(nested), ("System.ValueTuple`2", expected));
+        assert_eq!(split_arguments("A.B"), ("A.B", vec![]));
+        assert_eq!(split_arguments("A`1<"), ("A`1", vec![""]));
     }
 }

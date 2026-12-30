@@ -2,6 +2,7 @@
 // It runs the scenario named on each line of its input, and prints "done" after each.
 
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 using System.Threading;
 
@@ -154,6 +155,25 @@ static class Program
                 Nest nest = Methods.Fill(lea, new int[] { 1, 2 });
                 Console.WriteLine($"{nest.Hit} {nest.Numbers?.Length ?? 0}");
                 foreach (Action wrong in new Action[] { () => Methods.Own("Ida", "Jo"), () => Methods.Fill(lea, "Jo") })
+                {
+                    try
+                    {
+                        wrong();
+                        Console.WriteLine("accepted");
+                    }
+                    catch (InvalidCastException)
+                    {
+                        Console.WriteLine("refused");
+                    }
+                }
+                break;
+            case "nested types":
+                Player moe = new("Moe");
+                List<int> three = [1, 2, 3];
+                Console.WriteLine($"{Methods.Pair(0)} {Methods.Pair(5)} {Methods.Spot()} {Methods.Deep(moe)}");
+                (string[]? names, List<int>? list) = Methods.Lists(new string[] { "a" }, three);
+                Console.WriteLine($"{names?.Length ?? 0} {list?.Count ?? 0} {Methods.Token(new CancellationTokenSource(0)).CanBeCanceled}");
+                foreach (Action wrong in new Action[] { () => Methods.Lists(three, null), () => Methods.Lists(null, new List<long>()), () => Methods.Token(moe) })
                 {
                     try
                     {

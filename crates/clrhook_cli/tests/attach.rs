@@ -582,6 +582,30 @@ fn changes_structs_with_objects_and_checks_their_classes() {
 }
 
 #[test]
+fn changes_structs_with_generic_types_in_generic_structs() {
+    check_change(
+        "nested types",
+        &[
+            "(, 0) (5, 5) (<1, 2, 3>, 4) [Red, (3, )]",
+            "0 0 False",
+            "accepted",
+            "accepted",
+            "accepted",
+        ],
+        &[
+            "hook: a new player",
+            "hook: 0 0 0",
+            "hook: 1 5 5",
+            "(9, 0) (, 5) (<1, 2, 7>, 4) [Green, (4, Moe)]",
+            "1 3 True",
+            "refused",
+            "refused",
+            "refused",
+        ],
+    );
+}
+
+#[test]
 fn changes_arguments_of_async_methods() {
     check_change("async", &["8"], &["hook: wait 4", "10"]);
 }
@@ -657,8 +681,9 @@ fn lists_every_mistake_and_takes_the_corrected_library() {
                 "MyApp.Methods:Loop: the hook takes (&mut i32), but after the method it takes (int) and can only change the result",
                 "MyApp.Methods:NameOf: the hook takes (&mut i32, Object), but after the method it takes (string, MyApp.Player) and can only change the result",
                 "System.ValueTuple`2<byte, double>: the field Item2 is of the type double, not f32",
-                "System.Nullable`1: it is generic, so add its types, as in `System.Nullable`1<int>`",
-                "System.Nullable`1<System.Nullable`1<int>>: a type in `<>` can't be generic itself: System.Nullable`1<int>",
+                "System.ValueTuple`2<System.Nullable`1<int>, int>: it takes 16 bytes in C# and 12 in Rust, so put `#[repr(align(8))]` in front of it",
+                "System.Nullable`1: System.Nullable`1 is generic, so add its types, as in `System.Nullable`1<int>`",
+                "System.ValueTuple`2<int, System.Nullable`1>: System.Nullable`1 is generic, so add its types, as in `System.Nullable`1<int>`",
                 "MyApp.Positon: the program has loaded no assembly with the class MyApp.Positon",
                 "MyApp.Position: the field x is of the type double, not f32",
                 "MyApp.Position: there is no field z, or it is static",

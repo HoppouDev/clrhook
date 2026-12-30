@@ -86,8 +86,10 @@ value! {
 
 A hook with a `player: Player` then reads its fields with `player.health()` and `player.position().x`.
 The name of a generic struct ends with the number of its types and then has them, as errors also show it.
-So `int?` is ``System.Nullable`1<int>`` and `(int, float)` is ``System.ValueTuple`2<int, float>``.
-.NET can store the fields of a tuple in another order, and attaching fails with the right one if `value!` has them in a different order:
+So `int?` is ``System.Nullable`1<int>`` and `(int?, string[])` is ``System.ValueTuple`2<System.Nullable`1<int>, string[]>``.
+.NET can store the fields of a tuple in another order, and attaching fails with the right one if `value!` has them in a different order.
+For a few structs such as `(int?, int)`, it asks for a `#[repr(align(8))]` in front of the declaration, because .NET makes them larger than Rust.
+A hook can then change such a struct like any other:
 
 ```rust
 use clrhook::{Object, hooks, value};
@@ -258,7 +260,6 @@ You can then attach the corrected library.
 - A method that is already running calls its hook from the next time on.
 - Parameters and results of a bare generic type such as `T` aren't possible, and neither are structs with such a type in them, such as `Span<T>`.
   Other methods of generic classes are.
-- The types of a generic struct can't be generic themselves, as in `(int?, int)`.
 - Fields can only be read, and only if they aren't static and their class isn't generic.
 - Structs with objects in them can only be changed as an argument or result, and not behind a `ref`.
 - Hooks can't make new objects other than strings, and new strings only as a result.

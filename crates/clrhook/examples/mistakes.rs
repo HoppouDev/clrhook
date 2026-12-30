@@ -66,11 +66,25 @@ value! {
 }
 
 value! {
+    struct WrongSize = "System.ValueTuple`2<System.Nullable`1<int>, int>" {
+        number = "Item2": i32,
+        maybe = "Item1": MaybeInt,
+    }
+}
+
+value! {
+    struct MaybeInt = "System.Nullable`1<int>" {
+        has_value = "hasValue": u8,
+        value: i32,
+    }
+}
+
+value! {
     struct NoArguments = "System.Nullable`1" {}
 }
 
 value! {
-    struct NestedArguments = "System.Nullable`1<System.Nullable`1<int>>" {}
+    struct NestedArguments = "System.ValueTuple`2<int, System.Nullable`1>" {}
 }
 
 class! {
@@ -124,6 +138,7 @@ hooks! {
     "MyApp.Methods:Wrap" => fn no_open_type(_wrapped: Wrapped) {}
     "MyApp.Methods:Spans" => fn no_generics(_span: usize, _number: i32) {}
     after "MyApp.Methods:Split" => fn wrong_argument(_pair: WrongArgument, _number: i32) {}
+    after "MyApp.Methods:Pair" => fn wrong_size(_pair: WrongSize, _number: i32) {}
     after "MyApp.Methods:Split" => fn no_arguments(_pair: NoArguments, _number: i32) {}
     after "MyApp.Methods:Split" => fn nested_arguments(_pair: NestedArguments, _number: i32) {}
     "MyApp.Methods:Text" => fn wrong_name(_text: Option<WrongName>) {}

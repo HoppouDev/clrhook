@@ -55,6 +55,55 @@ value! {
 }
 
 value! {
+    #[repr(align(8))]
+    struct MaybePair = "System.ValueTuple`2<System.Nullable`1<int>, int>" {
+        number = "Item2": i32,
+        maybe = "Item1": MaybeInt,
+    }
+}
+
+value! {
+    struct Spot = "System.ValueTuple`2<System.Numerics.Vector3, int>" {
+        number = "Item2": i32,
+        point = "Item1": Vector3,
+    }
+}
+
+value! {
+    struct Lists<'call> = "System.ValueTuple`2<string[], System.Collections.Generic.List`1<int>>" {
+        names = "Item1": Option<Object<'call>>,
+        numbers = "Item2": Option<Object<'call>>,
+    }
+}
+
+value! {
+    struct MaybeColor = "System.Nullable`1<MyApp.Color>" {
+        has_value = "hasValue": u8,
+        value: u8,
+    }
+}
+
+value! {
+    struct Label<'call> = "System.ValueTuple`2<int, MyApp.Player>" {
+        player = "Item2": Option<Player<'call>>,
+        number = "Item1": i32,
+    }
+}
+
+value! {
+    struct Deep<'call> = "System.Collections.Generic.KeyValuePair`2<System.Nullable`1<MyApp.Color>, System.ValueTuple`2<int, MyApp.Player>>" {
+        key: MaybeColor,
+        value: Label<'call>,
+    }
+}
+
+value! {
+    struct Token<'call> = "System.Threading.CancellationToken" {
+        source = "_source": Option<Object<'call>>,
+    }
+}
+
+value! {
     struct Best<'call> = "System.ValueTuple`2<string, int>" {
         name = "Item1": Option<Str<'call>>,
         score = "Item2": i32,
@@ -503,6 +552,28 @@ hooks! {
     after "MyApp.Methods:Fill" => fn after_fill(nest: &mut Nest, source: Player, numbers: Option<Object>) {
         nest.hit.source = Some(source);
         nest.numbers = numbers;
+    }
+
+    after "MyApp.Methods:Pair" => fn after_pair(pair: &mut MaybePair, number: i32) {
+        println!("hook: {} {} {}", pair.maybe.has_value, pair.maybe.value, pair.number);
+        pair.maybe = MaybeInt { has_value: u8::from(number == 0), value: 9 };
+    }
+
+    after "MyApp.Methods:Spot" => fn after_spot(spot: &mut Spot) {
+        spot.point.z += spot.number as f32;
+    }
+
+    "MyApp.Methods:Lists" => fn on_lists(names: Option<Object>, numbers: Option<Object>) -> ControlFlow<Lists> {
+        ControlFlow::Break(Lists { names, numbers })
+    }
+
+    after "MyApp.Methods:Deep" => fn after_deep(deep: &mut Deep, player: Player) {
+        deep.key.value = 200;
+        deep.value = Label { player: Some(player), number: deep.value.number + 1 };
+    }
+
+    after "MyApp.Methods:Token" => fn after_token(token: &mut Token, source: Option<Object>) {
+        token.source = source;
     }
 
     after "MyApp.Methods:First" => fn after_first(first: &Cell<i32>, _numbers: Object) {

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use thiserror::Error;
 
-use crate::metadata::{self, ClassError, CsType, Layout, Program};
+use crate::metadata::{self, ClassError, CsType, Layout, Program, is_open};
 use crate::object::Object;
 use crate::types::{Element, Scope, Type, Value};
 
@@ -57,14 +57,14 @@ enum LayoutError {
     Fields(String),
     #[error("it has a layout that Rust can't repeat, so declare it with `class!`")]
     Places,
+    #[error("it takes {0} bytes in C# and {1} in Rust, so put `#[repr(align(8))]` in front of it")]
+    Size(usize, usize),
     #[error("it is no struct, so declare it with `class!`")]
     NoStruct,
     #[error("it is an interface, which has no fields, so use `Object`")]
     Interface,
     #[error("generic classes aren't possible, so use `Object`")]
     Generic,
-    #[error("it is generic, so add its types, as in `{0}<int>`")]
-    NoTypes(&'static str),
     #[error(transparent)]
     Class(#[from] ClassError),
     #[error(transparent)]
@@ -124,10 +124,10 @@ impl Field {
         let field = fields
             .find(|field| field.name == self.name)
             .ok_or(LayoutError::NoField(self.name))?;
-        if !(self.fits)(CsType::new(program, field.module, &field.signature)) {
+        if !(self.fits)(field.cs_type(program)) {
             return Err(LayoutError::FieldType {
                 name: self.name,
-                cs_type: field.module.describe(&field.signature),
+                cs_type: field.cs_type(program).describe(),
                 rust_type: self.rust_type,
             });
         }
@@ -220,11 +220,6 @@ impl<'a> Layouts<'a> {
     }
 }
 
-/// Returns whether the name of a generic class lacks its types, whose number it ends with, as in ``List`1``.
-fn is_open(name: &str) -> bool {
-    name.contains('`') && !name.contains('<')
-}
-
 /// Returns every difference between a struct and its declaration.
 fn compare(declaration: &Declaration, program: &Program) -> Result<Vec<LayoutError>, LayoutError> {
     let instance = program.find_instance(declaration.class)?;
@@ -232,7 +227,7 @@ fn compare(declaration: &Declaration, program: &Program) -> Result<Vec<LayoutErr
         return Err(LayoutError::NoStruct);
     }
     if is_open(declaration.class) {
-        return Err(LayoutError::NoTypes(declaration.class));
+        return Err(ClassError::NoTypes(declaration.class.to_owned()).into());
     }
     let layout = program.layout(&instance)?;
     let (mut offsets, mut errors) = (Vec::new(), Vec::new());
@@ -249,8 +244,15 @@ fn compare(declaration: &Declaration, program: &Program) -> Result<Vec<LayoutErr
     }
     if !declared.eq(names.iter().copied()) {
         errors.push(LayoutError::Fields(names.join(", ")));
-    } else if declaration.size != layout.size || offsets.iter().any(|(cs, rust)| cs != rust) {
+    } else if offsets.iter().any(|(cs, rust)| cs != rust) {
         errors.push(LayoutError::Places);
+    } else if declaration.size != layout.size {
+        // Where .NET chooses the layout, it rounds the size of larger structs up.
+        errors.push(if declaration.size.next_multiple_of(8) == layout.size {
+            LayoutError::Size(layout.size, declaration.size)
+        } else {
+            LayoutError::Places
+        });
     }
     Ok(errors)
 }
@@ -267,7 +269,7 @@ fn locate(view: &View, program: &Program) -> Result<Vec<LayoutError>, LayoutErro
         return Err(LayoutError::Generic);
     }
     if is_open(view.class) {
-        return Err(LayoutError::NoTypes(view.class));
+        return Err(ClassError::NoTypes(view.class.to_owned()).into());
     }
     let layout = program.layout(&instance)?;
     let id = if is_struct { 0 } else { layout.id };

@@ -70,6 +70,17 @@ static class Program
                 Console.SetOut(Console.Out);
                 Console.WriteLine("set");
                 break;
+            case "other boxes":
+                Console.WriteLine(new Box<string>("text").Peek());
+                try
+                {
+                    Console.WriteLine(new Box<int>(1).Peek());
+                }
+                catch (InvalidCastException)
+                {
+                    Console.WriteLine("no box of numbers");
+                }
+                break;
             case "classes":
                 Boss gus = new("Gus");
                 Rock rock = new();

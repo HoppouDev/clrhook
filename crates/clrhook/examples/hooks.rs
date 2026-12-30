@@ -440,6 +440,10 @@ hooks! {
         println!("hook: a new output");
     }
 
+    "MyApp.Box`1:Peek" => fn on_peek(this: Slot<Object, NewBox>) {
+        this.set(NewBox { value: "news".to_owned() });
+    }
+
     "MyApp.Methods:Hits" => fn on_hits(hit: Hit, other: Hit, union: Union) {
         let (hit, other) = (describe(hit), describe(other));
         println!("hook: {hit} {other} {:#x} {}", union.number(), union.same());

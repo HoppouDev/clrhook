@@ -468,6 +468,7 @@ class Box<T>(T value)
         return value;
     }
 
+    internal string Peek() => $"in the box is {value}";
     internal Task<T> Keep() => Task.FromResult(value);
     internal Task<int> Size() => Task.FromResult(1);
     internal void Open(int times) => Console.WriteLine($"{value} {times}");

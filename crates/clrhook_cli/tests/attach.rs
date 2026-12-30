@@ -243,6 +243,15 @@ fn reads_fields_of_generic_base_classes() {
 }
 
 #[test]
+fn replaces_the_object_of_a_generic_class() {
+    check_change(
+        "other boxes",
+        &["in the box is text", "in the box is 1"],
+        &["in the box is news", "no box of numbers"],
+    );
+}
+
+#[test]
 fn tells_classes_with_the_same_name_apart_by_their_assembly() {
     check("copied classes", &["hook: a new output", "set"]);
 }

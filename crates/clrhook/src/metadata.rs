@@ -350,14 +350,10 @@ impl Program {
             TypeSignature::Class { value_type, token }
         } else {
             // The types can be from other modules, whose tokens this signature can't use.
-            let parameters = (0..arguments.len() as u32).map(|index| {
-                let method = false;
-                TypeSignature::GenericParameter { method, index }
-            });
             TypeSignature::GenericInstance {
                 value_type,
                 token,
-                arguments: parameters.collect(),
+                arguments: own_types(arguments.len() as u32),
             }
         };
         Ok(Argument {
@@ -957,6 +953,36 @@ impl Module {
         Ok(Token::from_raw(token))
     }
 
+    /// Returns the flags of each `T` of a generic class or method.
+    fn type_parameters(&self, owner: mdToken) -> Result<Vec<u32>, CallError> {
+        let import: IMetaDataImport2 = query("QueryInterface", &self.import)?;
+        let tokens = self.tokens("EnumGenericParams", |list, token, count| {
+            // SAFETY: There is room for one parameter and the count.
+            unsafe { import.EnumGenericParams(list, owner, token, 1, count) }
+        })?;
+        let mut all = vec![0; tokens.len()];
+        for token in tokens {
+            let (mut place, mut flags) = (0, 0);
+            // SAFETY: There is room for what is asked for, and the call may leave out the rest.
+            check("GetGenericParamProps", unsafe {
+                import.GetGenericParamProps(
+                    token,
+                    &mut place,
+                    &mut flags,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    0,
+                    ptr::null_mut(),
+                )
+            })?;
+            if let Some(one) = all.get_mut(place as usize) {
+                *one = flags;
+            }
+        }
+        Ok(all)
+    }
+
     /// Collects the tokens that `next` puts into its second argument, until it counts none.
     fn tokens(
         &self,
@@ -1064,9 +1090,16 @@ impl<'a> Class<'a> {
     /// Returns the type of `this`, which is a reference to the value in the methods of a struct.
     fn this(self) -> Result<TypeSignature, CallError> {
         let value_type = self.is_struct()?;
-        let this = TypeSignature::Class {
-            value_type,
-            token: Token::from_raw(self.token),
+        let token = Token::from_raw(self.token);
+        let count = self.module.type_parameters(self.token)?.len() as u32;
+        let this = if count == 0 {
+            TypeSignature::Class { value_type, token }
+        } else {
+            TypeSignature::GenericInstance {
+                value_type,
+                token,
+                arguments: own_types(count),
+            }
         };
         Ok(if value_type {
             TypeSignature::ByRef(this.into())
@@ -1293,32 +1326,9 @@ impl<'a> Method<'a> {
         } else {
             self.class.token
         };
-        let module = self.class.module;
-        let import: IMetaDataImport2 = query("QueryInterface", &module.import)?;
-        let tokens = module.tokens("EnumGenericParams", |list, token, count| {
-            // SAFETY: There is room for one parameter and the count.
-            unsafe { import.EnumGenericParams(list, owner, token, 1, count) }
-        })?;
-        for token in tokens {
-            let (mut place, mut flags) = (0, 0);
-            // SAFETY: There is room for what is asked for, and the call may leave out the rest.
-            check("GetGenericParamProps", unsafe {
-                import.GetGenericParamProps(
-                    token,
-                    &mut place,
-                    &mut flags,
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    0,
-                    ptr::null_mut(),
-                )
-            })?;
-            if place == *index {
-                return Ok(flags & ALLOWS_REF_STRUCT != 0);
-            }
-        }
-        Ok(false)
+        let parameters = self.class.module.type_parameters(owner)?;
+        let flags = parameters.get(*index as usize);
+        Ok(flags.is_some_and(|flags| flags & ALLOWS_REF_STRUCT != 0))
     }
 
     /// Returns whether code of another class can call it, where a protected one counts as private.
@@ -1813,6 +1823,14 @@ fn offsets(
     unsafe { fields.set_len(count as usize) };
     fields.sort_by_key(|field: &COR_FIELD_OFFSET| field.ulOffset);
     Ok((size as usize, fields))
+}
+
+/// Returns the types that a generic class with this many calls its own `T`s.
+fn own_types(count: u32) -> Vec<TypeSignature> {
+    let method = false;
+    (0..count)
+        .map(|index| TypeSignature::GenericParameter { method, index })
+        .collect()
 }
 
 /// Returns whether the name of a generic class lacks its types, whose number it ends with, as in ``List`1``.

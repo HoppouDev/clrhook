@@ -126,7 +126,7 @@ hooks! {
 }
 ```
 
-After a skipped method, its later hooks don't run either, and an `out` parameter keeps its old value.
+After a `Skip` or `Break`, the later hooks of the method don't run either, and an `out` parameter keeps its old value.
 
 With `after` in front of the method, the function runs when the method returns, and takes the result before the parameters:
 
@@ -142,7 +142,36 @@ hooks! {
 ```
 
 It can change a result that is a number, `bool` or struct by taking it as `&mut T`, and later hooks and the caller get what it writes.
-It can't change the arguments, and it doesn't run when the method ends with an exception.
+It can also return a `ControlFlow` like the hooks above, whose `Break` replaces the result.
+
+A result that is an object can be replaced by `null` or by any object that the hook has, as an `Option`:
+
+```rust
+use std::ops::ControlFlow;
+
+use clrhook::{Object, class, hooks};
+
+class! {
+    struct Player = "MyApp.Player" {
+        target: Option<Player>,
+    }
+}
+
+hooks! {
+    after "MyApp.World:FindPlayer" => fn on_find(
+        found: Option<Player>, _world: Object,
+    ) -> ControlFlow<Option<Player>> {
+        match found.and_then(|player| player.target()) {
+            Some(target) => ControlFlow::Break(Some(target)),
+            None => ControlFlow::Continue(()),
+        }
+    }
+}
+```
+
+.NET checks the class of that object, so the method throws an `InvalidCastException` if it can't return such an object.
+
+An `after` hook can't change the arguments, and it doesn't run when the method ends with an exception.
 
 Hooks run on the program's own threads, and the garbage collector waits for them.
 Give slow work to a Rust thread through a channel.
@@ -170,7 +199,7 @@ You can then attach the corrected library.
 - A method that is already running calls its hook from the next time on.
 - Parameters of a bare generic type such as `T` or of a generic struct such as `Span<T>` aren't possible, but other methods of generic classes are.
 - Fields can only be read, and only if they aren't static and their class isn't generic.
-- Methods that return objects or generic structs can't be skipped, and hooks can't change such results.
+- Hooks can't change results that are generic structs, and can't make new objects.
 - An `async` method returns its task as soon as it has to wait, so an `after` hook runs before the work is done.
 - `after` isn't possible for the runtime-async methods of .NET 11 and for methods with tail calls, which F# makes.
 - The runtime replaces some of its own methods with special machine code, such as `String.Length`, so their hooks never run.

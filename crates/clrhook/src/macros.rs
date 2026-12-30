@@ -17,7 +17,8 @@
 /// ```
 ///
 /// A hook that returns a [`Flow`](crate::Flow) decides whether the method runs, if that returns nothing.
-/// For a method with a result, it returns a [`ControlFlow`](std::ops::ControlFlow), whose `Break` has the result for the caller:
+/// For a method with a result, it returns a [`ControlFlow`](std::ops::ControlFlow), whose `Break` has the result for the caller.
+/// An `after` hook can do the same:
 ///
 /// ```
 /// use std::ops::ControlFlow;
@@ -54,7 +55,12 @@ macro_rules! hooks {
         $($when:ident)? $target:literal => fn $hook:ident($($parameter:ident: $type:ty),* $(,)?)
         $(-> $outcome:ty)? $body:block
     )+) => {
-        $($(#[$attribute])* fn $hook($($parameter: $type),*) $(-> $outcome)? $body)+
+        $(
+            $(#[$attribute])*
+            fn $hook<'call>(
+                $($parameter: $crate::private::Returned<'call, fn(&()) -> $type>),*
+            ) $(-> $crate::private::Returned<'call, fn(&()) -> $outcome>)? $body
+        )+
 
         /// The function by which the runtime enters the library.
         #[unsafe(no_mangle)]
@@ -70,13 +76,13 @@ macro_rules! hooks {
                         $($parameter: <$type as $crate::Type>::Raw,)*
                         place: *mut (),
                     ) -> $crate::Flow {
-                        let hook = |_scope: $crate::private::Scope<'_>| {
+                        $crate::private::run($target, |_scope| {
                             // SAFETY: The method has a parameter that matches the type.
-                            Ok($hook($(unsafe { <$type as $crate::Type>::load($parameter, _scope) }
-                                .ok_or(stringify!($parameter))?),*))
-                        };
-                        // SAFETY: The method hands over the place of its result if the hook can skip it.
-                        unsafe { $crate::private::run($target, place, hook) }
+                            let outcome = $hook($(unsafe { <$type as $crate::Type>::load($parameter, _scope) }
+                                .ok_or(stringify!($parameter))?),*);
+                            // SAFETY: The method hands over the place that the outcome needs.
+                            Ok(unsafe { $crate::private::Outcome::flow(outcome, place) })
+                        })
                     }
                     enter as *const ()
                 },

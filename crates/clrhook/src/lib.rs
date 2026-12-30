@@ -28,7 +28,7 @@ pub mod private {
     pub use clr_profiler_sys::GUID;
 
     pub use crate::com::class_object;
-    pub use crate::hook::{Hook, Outcome, Parameter, Skip, run};
+    pub use crate::hook::{Hook, Kind, Outcome, Parameter, Skip, run};
     pub use crate::layout::{Declaration, Field, Layouts, View};
     pub use crate::metadata::CsType;
     pub use crate::object::OBJECT;

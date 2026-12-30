@@ -5,6 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::layout::Layouts;
 use crate::metadata::CsType;
+use crate::object::Reference;
 use crate::types::{Scope, Type, Value};
 
 /// A function that a method calls.
@@ -18,7 +19,7 @@ pub struct Hook {
     pub parameters: &'static [Parameter],
     /// Whether the function runs when the method returns, and takes the result first.
     pub after: bool,
-    /// What the function returns, if that decides whether the method runs.
+    /// What the function returns, if that can skip the method or replace its result.
     pub skip: Option<Skip>,
 }
 
@@ -34,9 +35,10 @@ pub struct Parameter {
     pub(crate) prepare: fn(&mut Layouts<'_>),
 }
 
-/// What a hook returns that can skip its method.
+/// What a hook returns that can make its method return at once.
 #[derive(Clone, Copy, Debug)]
 pub struct Skip {
+    pub(crate) kind: Kind,
     /// The type as the library writes it.
     pub(crate) name: &'static str,
     pub(crate) matches: fn(CsType<'_>) -> bool,
@@ -52,8 +54,15 @@ impl Hook {
     #[must_use]
     pub const fn checked(self) -> Self {
         assert!(
-            !(self.after && self.skip.is_some()),
-            "an `after` hook can't skip the method, because that has already run"
+            !(self.after
+                && matches!(
+                    self.skip,
+                    Some(Skip {
+                        kind: Kind::Nothing,
+                        ..
+                    })
+                )),
+            "an `after` hook can't return a `Flow`, because the method has already run"
         );
         self
     }
@@ -77,10 +86,11 @@ impl Skip {
     /// Describes the return type `T`, which the library writes as `name`, unless it always runs the method.
     #[must_use]
     pub const fn new<T: Outcome>(name: &'static str) -> Option<Self> {
-        if !T::CAN_SKIP {
+        if matches!(T::KIND, Kind::Run) {
             return None;
         }
         Some(Self {
+            kind: T::KIND,
             name,
             matches: T::matches,
             prepare: T::prepare,
@@ -98,17 +108,31 @@ pub enum Flow {
     Skip = 1,
 }
 
+/// What a hook hands over for the result of its method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Nothing, because the method always goes on.
+    Run,
+    /// Nothing, because the method has no result.
+    Nothing,
+    /// Plain data.
+    Value,
+    /// An object, whose class the method has to check.
+    Object,
+}
+
 /// What a hook can return.
 #[diagnostic::on_unimplemented(
     message = "a hook can't return `{Self}`",
     note = "it returns nothing, or a `Flow` to decide whether the method runs",
-    note = "for a method with a result, it returns a `ControlFlow` with a number, `bool` or type from `value!`"
+    note = "for a method with a result, it returns a `ControlFlow` with a number, `bool` or type from `value!`",
+    note = "for a method that returns an object, it returns a `ControlFlow` with an `Option`, as in `ControlFlow<Option<Str>>`"
 )]
 pub trait Outcome {
-    /// Whether the method might not run.
-    const CAN_SKIP: bool;
+    /// What it has for the caller of the method.
+    const KIND: Kind;
 
-    /// Returns whether it can skip a method with this result.
+    /// Returns whether it fits a method with this result.
     fn matches(result: CsType<'_>) -> bool {
         result.keyword() == Some("void")
     }
@@ -116,7 +140,7 @@ pub trait Outcome {
     /// Looks up the struct that it contains in the program.
     fn prepare(_layouts: &mut Layouts<'_>) {}
 
-    /// Returns the decision, after writing the result of a skipped method to `place`.
+    /// Returns the decision, after writing the result for the caller to `place`.
     ///
     /// # Safety
     ///
@@ -125,7 +149,7 @@ pub trait Outcome {
 }
 
 impl Outcome for () {
-    const CAN_SKIP: bool = false;
+    const KIND: Kind = Kind::Run;
 
     unsafe fn flow(self, _place: *mut ()) -> Flow {
         Flow::Run
@@ -133,15 +157,31 @@ impl Outcome for () {
 }
 
 impl Outcome for Flow {
-    const CAN_SKIP: bool = true;
+    const KIND: Kind = Kind::Nothing;
 
     unsafe fn flow(self, _place: *mut ()) -> Flow {
         self
     }
 }
 
+/// Writes the result that a `ControlFlow` may have, and returns what that means for the method.
+///
+/// # Safety
+///
+/// `place` must have room for a `T`.
+unsafe fn write<T>(outcome: ControlFlow<T>, place: *mut ()) -> Flow {
+    match outcome {
+        ControlFlow::Continue(()) => Flow::Run,
+        ControlFlow::Break(result) => {
+            // SAFETY: The caller guarantees the room.
+            unsafe { place.cast::<T>().write_unaligned(result) };
+            Flow::Skip
+        }
+    }
+}
+
 impl<T: Value> Outcome for ControlFlow<T> {
-    const CAN_SKIP: bool = true;
+    const KIND: Kind = Kind::Value;
 
     fn matches(result: CsType<'_>) -> bool {
         T::matches(result)
@@ -152,19 +192,31 @@ impl<T: Value> Outcome for ControlFlow<T> {
     }
 
     unsafe fn flow(self, place: *mut ()) -> Flow {
-        match self {
-            Self::Continue(()) => Flow::Run,
-            Self::Break(result) => {
-                // SAFETY: The caller guarantees room for this type.
-                unsafe { place.cast::<T>().write_unaligned(result) };
-                Flow::Skip
-            }
-        }
+        // SAFETY: The caller guarantees room for this type.
+        unsafe { write(self, place) }
+    }
+}
+
+impl<T: Reference> Outcome for ControlFlow<Option<T>> {
+    const KIND: Kind = Kind::Object;
+
+    fn matches(result: CsType<'_>) -> bool {
+        // A `class!` type can also stand for a struct, which isn't an object.
+        result.is_object() && T::matches(result)
+    }
+
+    fn prepare(layouts: &mut Layouts<'_>) {
+        T::prepare(layouts);
+    }
+
+    unsafe fn flow(self, place: *mut ()) -> Flow {
+        // SAFETY: The caller guarantees room for a pointer, which is all that such an `Option` is.
+        unsafe { write(self, place) }
     }
 }
 
 impl Outcome for ControlFlow<bool> {
-    const CAN_SKIP: bool = true;
+    const KIND: Kind = Kind::Value;
 
     fn matches(result: CsType<'_>) -> bool {
         bool::matches(result)
@@ -172,26 +224,20 @@ impl Outcome for ControlFlow<bool> {
 
     unsafe fn flow(self, place: *mut ()) -> Flow {
         // SAFETY: The caller guarantees room for a `bool`, which is a byte in C# as well.
-        unsafe { self.map_break(u8::from).flow(place) }
+        unsafe { write(self.map_break(u8::from), place) }
     }
 }
 
 /// Runs a hook, which returns the name of a parameter if that is null or of another class against its will.
 ///
 /// No type can outlive the call, because the hook has to work with every scope.
-///
-/// # Safety
-///
-/// `place` must be what the outcome of the hook needs.
-pub unsafe fn run<T: Outcome>(
+pub fn run(
     target: &str,
-    place: *mut (),
-    hook: impl for<'call> FnOnce(Scope<'call>) -> Result<T, &'static str>,
+    hook: impl for<'call> FnOnce(Scope<'call>) -> Result<Flow, &'static str>,
 ) -> Flow {
     // A panic that reaches .NET code ends the program, and its message is already out.
     let flow = catch_unwind(AssertUnwindSafe(|| match hook(Scope::new()) {
-        // SAFETY: The caller guarantees the place.
-        Ok(outcome) => unsafe { outcome.flow(place) },
+        Ok(flow) => flow,
         Err(parameter) => {
             eprintln!(
                 "clrhook: skipped the hook of {target}, because `{parameter}` is null or of another class"

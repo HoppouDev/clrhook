@@ -193,6 +193,12 @@ static class Methods
     internal static Color Paint(int number) => number > 100 ? Color.Green : Color.Red;
     internal static Position Place(int number) => new(1, number, 2);
 
+    internal static Player? Rival(Player first, Player second) => first;
+    internal static IEntity Nearest(Player player, Rock rock) => player;
+    internal static int[] Longest(int[] first, int[] second) => first;
+    internal static string? Title(Player player, string? fallback) => fallback;
+    internal static Player Clone(Player player, string name) => new(name);
+
     // It has local variables of its own, also one of the type that it returns.
     internal static Hit Strike(Player source, int amount)
     {

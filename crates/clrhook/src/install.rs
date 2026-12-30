@@ -10,10 +10,10 @@ use clr_profiler_sys::{
 use thiserror::Error;
 
 use crate::body::{Call, ResultLocal, add_calls, has_tail_call};
-use crate::hook::{Hook, Parameter};
+use crate::hook::{Hook, Kind, Parameter};
 use crate::layout::Layouts;
 use crate::metadata::{self, ClassError, CsType, Method, Program};
-use crate::object::{STRING_LEN, STRING_TEXT};
+use crate::object::{OBJECT, STRING_LEN, STRING_TEXT};
 use crate::runtime::{CallError, check, enter, query};
 use crate::types::ADDRESS;
 
@@ -50,7 +50,7 @@ enum HookError {
     SeveralMethods(String),
     #[error("the method has no .NET code to change, like all abstract and native methods")]
     NoCode,
-    #[error("the hook returns {0}, which can't skip a method that returns {1}")]
+    #[error("the hook returns {0}, which isn't possible for a method that returns {1}")]
     Skip(&'static str, String),
     #[error("`after` isn't possible for methods with tail calls")]
     TailCall,
@@ -143,14 +143,20 @@ fn new_code(
     let code = method.code(&program.runtime)?;
     let (after, before): (Vec<&Hook>, Vec<&Hook>) = hooks.iter().partition(|hook| hook.after);
     let result = CsType::new(program, method.module, &method.result);
-    let local = match result.local() {
-        Some(added) if !after.is_empty() || before.iter().any(|hook| hook.skip.is_some()) => {
-            let locals = MethodHeader::parse(code)?.local_var_sig_tok();
-            let runtime = &program.runtime;
-            let (index, locals) = method.module.add_local(runtime, locals, &added)?;
-            Some(ResultLocal { index, locals })
-        }
-        _ => None,
+    let needs_local = !after.is_empty() || before.iter().any(|hook| hook.skip.is_some());
+    let local = if needs_local && result.keyword() != Some("void") {
+        // The JIT would trust a more precise type and leave out the check of what a hook puts there.
+        let added = if result.is_object() {
+            OBJECT
+        } else {
+            method.result_signature
+        };
+        let locals = MethodHeader::parse(code)?.local_var_sig_tok();
+        let runtime = &program.runtime;
+        let (index, locals) = method.module.add_local(runtime, locals, added)?;
+        Some(ResultLocal { index, locals })
+    } else {
+        None
     };
     let index = local.map(|local| local.index);
     let calls = |hooks: Vec<&Hook>| -> Result<Vec<_>, CallError> {
@@ -317,18 +323,29 @@ fn call(
             (Source::Result, true) => loads.push(Instruction::ldloca(index)),
         }
     }
-    // Last comes the place for the result of a skipped method, or null.
+    // Last comes the place for a result from the hook, or null.
     signature.push(CorElementType::ELEMENT_TYPE_I.0 as u8);
     let place = local.filter(|_| hook.skip.is_some());
     loads.push(place.map_or_else(|| Instruction::ldc_i4(0), Instruction::ldloca));
     loads.push(Instruction::conv_u());
+    let (module, runtime) = (method.module, &program.runtime);
+    let skip = match hook.skip.map(|skip| skip.kind) {
+        None | Some(Kind::Run) => None,
+        Some(Kind::Nothing) => Some(Vec::new()),
+        Some(Kind::Value) => Some(vec![Instruction::ldloc(index)]),
+        Some(Kind::Object) => {
+            let class = module.type_token(runtime, method.result_signature)?;
+            Some(vec![
+                Instruction::ldloc(index),
+                Instruction::castclass(class),
+            ])
+        }
+    };
     Ok(Call {
         function: (hook.function)(),
-        signature: method
-            .module
-            .signature_token(&program.runtime, &signature)?,
+        signature: module.signature_token(runtime, &signature)?,
         loads,
-        can_skip: hook.skip.is_some(),
+        skip,
     })
 }
 

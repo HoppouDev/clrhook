@@ -1,6 +1,6 @@
 //! Adds calls of hooks to the body of a method.
 
-use clr_profiler_il::{Error, ErrorKind, Instruction, Method, MethodEditor, Opcode};
+use clr_profiler_il::{Error, ErrorKind, Instruction, Label, Method, MethodEditor, Opcode};
 use clr_profiler_sys::Token;
 
 /// The flag in the first byte of a large header that makes local variables start as zero.
@@ -13,8 +13,8 @@ pub(crate) struct Call {
     pub(crate) signature: Token,
     /// What puts the arguments of the function on the stack.
     pub(crate) loads: Vec<Instruction>,
-    /// Whether the function decides whether the method runs.
-    pub(crate) can_skip: bool,
+    /// What puts the result of the hook on the stack, if it can make the method return at once.
+    pub(crate) skip: Option<Vec<Instruction>>,
 }
 
 /// A local variable that the calls use for the result of their method.
@@ -39,6 +39,7 @@ pub(crate) fn add_calls(
     }
     let store = result.map_or_else(Instruction::nop, |one| Instruction::stloc(one.index));
     let load = result.map(|one| Instruction::ldloc(one.index));
+    let end = load.into_iter().chain([Instruction::ret()]);
     if !after.is_empty() {
         let instructions = Method::parse(body)?.instructions;
         let returns: Vec<_> = editor
@@ -49,29 +50,39 @@ pub(crate) fn add_calls(
         for (label, _) in returns {
             // Jumps to the old `ret` lead to what replaces it.
             editor.replace(label, store.clone())?;
-            let calls = after.iter().flat_map(Call::instructions);
-            let end = load.clone().into_iter().chain([Instruction::ret()]);
-            editor.insert_after(label, calls.chain(end))?;
+            editor.insert_after(label, end.clone())?;
+            insert(&mut editor, after, Some(label))?;
         }
     }
+    insert(&mut editor, before, None)?;
+    // The function is on the stack with its arguments.
+    let loads = before.iter().chain(after).map(|call| call.loads.len());
+    let skips = before.iter().chain(after).flat_map(|call| &call.skip);
+    let needed = (loads.max().unwrap_or(0) + 1).max(skips.map(Vec::len).max().unwrap_or(0)) as u16;
+    editor.set_max_stack(editor.max_stack().max(needed));
+    editor.emit()
+}
+
+/// Inserts calls behind an instruction, or at the start of the method.
+fn insert(editor: &mut MethodEditor, calls: &[Call], behind: Option<Label>) -> Result<(), Error> {
     // The last call goes in first, so that each one can jump to what follows it.
-    for call in before.iter().rev() {
+    for call in calls.iter().rev() {
         // Jumps back to the first instruction still lead there, so they don't repeat the calls.
-        let next = editor.labels().next().ok_or(ErrorKind::InvalidCil)?;
+        let mut labels = editor.labels();
+        if let Some(behind) = behind {
+            labels.find(|label| *label == behind);
+        }
+        let next = labels.next().ok_or(ErrorKind::InvalidCil)?;
+        drop(labels);
         editor.insert_before(next, call.instructions())?;
-        if call.can_skip {
+        if let Some(load) = &call.skip {
             // `Flow::Run` is 0.
             editor.insert_branch_before(next, Opcode::BRFALSE, next)?;
-            // The hook has put the result into the variable.
-            let end = load.clone().into_iter().chain([Instruction::ret()]);
+            let end = load.iter().cloned().chain([Instruction::ret()]);
             editor.insert_before(next, end)?;
         }
     }
-    // The function is on the stack with its arguments.
-    let loads = before.iter().chain(after).map(|call| call.loads.len());
-    let needed = loads.max().unwrap_or(0) as u16 + 1;
-    editor.set_max_stack(editor.max_stack().max(needed));
-    editor.emit()
+    Ok(())
 }
 
 /// Returns whether a method can end by handing over to another one, which leaves no place for a call after it.
@@ -103,7 +114,7 @@ mod tests {
             function: ptr::without_provenance(0x1234),
             signature: Token::from_raw(0x1100_0001),
             loads: loads.to_vec(),
-            can_skip: false,
+            skip: None,
         }
     }
 
@@ -134,7 +145,7 @@ mod tests {
     #[test]
     fn returns_unless_a_hook_says_to_go_on() {
         let skip = Call {
-            can_skip: true,
+            skip: Some(Vec::new()),
             ..call(&[])
         };
         let body = add_calls(&[0x06, 0x2a], &[skip, call(&[])], &[], None).unwrap();
@@ -186,7 +197,7 @@ mod tests {
         // A header for five bytes of code, and `ldarg.0`, `brfalse.s` to the last `ret`, `ret` and `ret`.
         let body = [0x16, 0x02, 0x2c, 0x01, 0x2a, 0x2a];
         let skip = Call {
-            can_skip: true,
+            skip: Some(vec![Instruction::ldloc(0)]),
             ..call(&[])
         };
         let result = ResultLocal {
@@ -220,6 +231,34 @@ mod tests {
             format!("{:?}", method.instructions[7].operand),
             "ShortInlineBrTarget(28)"
         );
+    }
+
+    #[test]
+    fn returns_early_when_a_hook_replaces_the_result() {
+        let result = ResultLocal {
+            index: 0,
+            locals: Token::from_raw(0x1100_0002),
+        };
+        let replace = Call {
+            skip: Some(vec![Instruction::ldnull()]),
+            ..call(&[])
+        };
+        let body = add_calls(&[0x06, 0x2a], &[], &[replace, call(&[])], Some(result)).unwrap();
+        let expected = [
+            Opcode::STLOC,
+            Opcode::LDC_I8,
+            Opcode::CONV_I,
+            Opcode::CALLI,
+            Opcode::BRFALSE,
+            Opcode::LDNULL,
+            Opcode::RET,
+            Opcode::LDC_I8,
+            Opcode::CONV_I,
+            Opcode::CALLI,
+            Opcode::LDLOC,
+            Opcode::RET,
+        ];
+        assert_eq!(opcodes(&body), expected);
     }
 
     #[test]

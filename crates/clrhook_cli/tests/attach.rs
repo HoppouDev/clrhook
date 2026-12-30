@@ -511,6 +511,23 @@ fn returns_the_result_of_a_hook_that_skips_the_method() {
 }
 
 #[test]
+fn replaces_results_by_other_objects() {
+    check_change(
+        "other objects",
+        &["Ida Kim", "Ida 1 nobody null", "copy"],
+        &[
+            "hook: a new player",
+            "hook: a new player",
+            "hook: a new player",
+            "hook: Some(\"Ida\")",
+            "Jo Ida",
+            "a rock 2 Ida null",
+            "no player",
+        ],
+    );
+}
+
+#[test]
 fn changes_arguments_of_async_methods() {
     check_change("async", &["8"], &["hook: wait 4", "10"]);
 }
@@ -570,9 +587,11 @@ fn lists_every_mistake_and_takes_the_corrected_library() {
                 "MyApp.Methods:Team: the hook takes (&[Option<Unrelated>]), but the method takes (MyApp.Player[])",
                 "MyApp.Methods:Meet: the hook takes (Interface, Generic, Option<Object>), but the method takes (MyApp.Entity, MyApp.IEntity, object)",
                 "MyApp.Player:Greet: the hook takes (NoStruct, Object), but the method takes (MyApp.Player, MyApp.Player)",
-                "MyApp.Methods:Inner: the hook returns Flow, which can't skip a method that returns string",
-                "MyApp.Methods:Divide: the hook returns ControlFlow<i64>, which can't skip a method that returns int",
-                "MyApp.Methods:Loop: the hook returns ControlFlow<i32>, which can't skip a method that returns void",
+                "MyApp.Methods:Inner: the hook returns Flow, which isn't possible for a method that returns string",
+                "MyApp.Methods:Divide: the hook returns ControlFlow<i64>, which isn't possible for a method that returns int",
+                "MyApp.Methods:Loop: the hook returns ControlFlow<i32>, which isn't possible for a method that returns void",
+                "MyApp.Methods:Strike: the hook returns ControlFlow<Option<WrongHit>>, which isn't possible for a method that returns MyApp.Hit",
+                "MyApp.Methods:NameOf: the hook returns ControlFlow<Option<Unrelated>>, which isn't possible for a method that returns string",
                 "MyApp.Methods:Divide: the hook takes (i64, i32), but after the method it takes (int, int) and can only change the result",
                 "MyApp.Methods:Loop: the hook takes (&mut i32), but after the method it takes (int) and can only change the result",
                 "MyApp.Methods:NameOf: the hook takes (&mut i32, Object), but after the method it takes (string, MyApp.Player) and can only change the result",

@@ -122,6 +122,16 @@ hooks! {
     "MyApp.Methods:Loop" => fn needless_result(_count: i32) -> ControlFlow<i32> {
         ControlFlow::Break(1)
     }
+    "MyApp.Methods:Strike" => fn no_object_result(
+        _source: Object, _amount: i32,
+    ) -> ControlFlow<Option<WrongHit>> {
+        ControlFlow::Break(None)
+    }
+    after "MyApp.Methods:NameOf" => fn unrelated_result(
+        _name: Option<Str>, _player: Option<Object>,
+    ) -> ControlFlow<Option<Unrelated>> {
+        ControlFlow::Break(None)
+    }
     after "MyApp.Methods:Divide" => fn wrong_result(_result: i64, _number: i32) {}
     after "MyApp.Methods:Loop" => fn too_late(_count: &mut i32) {}
     after "MyApp.Methods:NameOf" => fn no_value(_name: &mut i32, _player: Object) {}

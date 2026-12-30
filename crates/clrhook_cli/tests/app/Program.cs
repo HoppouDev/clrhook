@@ -125,6 +125,19 @@ static class Program
             case "skipped results":
                 Console.WriteLine($"{Methods.Shrink(7)} {Methods.Half(7)} {Methods.IsOdd(7)} {Methods.Paint(7)} {Methods.Place(7)} {Methods.Spare(7)}");
                 break;
+            case "other objects":
+                Player ida = new("Ida"), jo = new("Jo"), kim = new("Kim") { Friend = ida };
+                Console.WriteLine($"{Methods.Rival(ida, jo)} {Methods.Rival(kim, jo)}");
+                Console.WriteLine($"{Methods.Nearest(ida, new())} {Methods.Longest([1], [2, 3]).Length} {Methods.Title(ida, "nobody")} {Methods.Title(ida, null) ?? "null"}");
+                try
+                {
+                    Console.WriteLine(Methods.Clone(ida, "copy"));
+                }
+                catch (InvalidCastException)
+                {
+                    Console.WriteLine("no player");
+                }
+                break;
             case "async":
                 Console.WriteLine(Methods.Wait(4).Result);
                 break;

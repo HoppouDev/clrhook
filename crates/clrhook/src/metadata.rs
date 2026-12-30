@@ -2,9 +2,7 @@
 
 use std::{iter, ptr, slice};
 
-use clr_profiler_il::{
-    ErrorKind, Signature, TypeSignature, compress_data, compress_token, uncompress_data,
-};
+use clr_profiler_il::{ErrorKind, Signature, TypeSignature, compress_data, uncompress_data};
 use clr_profiler_sys::{
     COR_FIELD_OFFSET, COR_PRF_MODULE_FLAGS, ClassID, CorCallingConvention, CorElementType,
     CorMethodAttr, CorOpenFlags, CorTypeAttr, HCORENUM, HRESULT, ICorProfilerInfo10,
@@ -15,7 +13,6 @@ use thiserror::Error;
 
 use crate::object::base_class;
 use crate::runtime::{CallError, check, own};
-use crate::types::ADDRESS;
 
 /// The runtime allows no longer names, including the null at the end.
 const MAX_NAME: usize = 1024;
@@ -72,6 +69,8 @@ pub(crate) struct Method<'a> {
     pub(crate) token: mdMethodDef,
     pub(crate) parameters: Vec<TypeSignature>,
     pub(crate) result: TypeSignature,
+    /// The bytes of the result's type in the signature, without modifiers.
+    pub(crate) result_signature: &'a [u8],
     /// Whether the code returns what is in the task that the method returns.
     pub(crate) is_runtime_async: bool,
 }
@@ -448,6 +447,21 @@ impl Module {
         })?;
         Ok(Token::from_raw(token))
     }
+
+    /// Returns a token for a type, which the module gets if it has none like it.
+    pub(crate) fn type_token(
+        &self,
+        runtime: &ICorProfilerInfo10,
+        signature: &[u8],
+    ) -> Result<Token, CallError> {
+        let emit: IMetaDataEmit = open_metadata(runtime, self.id, CorOpenFlags::ofWrite)?;
+        let (len, mut token) = (signature.len() as ULONG, 0);
+        // SAFETY: The signature has this length, and there is room for the token.
+        check("GetTokenFromTypeSpec", unsafe {
+            emit.GetTokenFromTypeSpec(signature.as_ptr(), len, &mut token)
+        })?;
+        Ok(Token::from_raw(token))
+    }
 }
 
 impl PartialEq for Module {
@@ -487,6 +501,8 @@ impl<'a> Class<'a> {
         })?;
         // SAFETY: The call has returned a signature with its length, which lives as long as the module.
         let signature = unsafe { slice::from_raw_parts(signature, len as usize) };
+        let result_signature = result_type(signature).ok_or(ErrorKind::InvalidSignature);
+        let result_signature = result_signature.map_err(clr_profiler_il::Error::from)?;
         let Signature::Method(signature) = Signature::parse(signature)? else {
             return Err(clr_profiler_il::Error::from(ErrorKind::InvalidSignature).into());
         };
@@ -499,6 +515,7 @@ impl<'a> Class<'a> {
             token,
             parameters,
             result: signature.return_type,
+            result_signature,
             is_runtime_async: flags & RUNTIME_ASYNC != 0,
         })
     }
@@ -744,29 +761,6 @@ impl<'a> CsType<'a> {
         );
         is_value && self.keyword().is_none()
     }
-
-    /// Returns the signature of a local variable for a result of this type, unless no hook can take it.
-    pub(crate) fn local(self) -> Option<Vec<u8>> {
-        let element = |one: CorElementType| Some(vec![one.0 as u8]);
-        match self.signature {
-            TypeSignature::Primitive(_) if self.keyword() == Some("void") => None,
-            TypeSignature::Primitive(kind) => Some(vec![*kind]),
-            TypeSignature::Class {
-                value_type: true,
-                token,
-            } => {
-                let mut signature = element(CorElementType::ELEMENT_TYPE_VALUETYPE)?;
-                signature.extend(compress_token(*token)?);
-                Some(signature)
-            }
-            TypeSignature::Pointer(_) | TypeSignature::FunctionPointer(_) => {
-                element(CorElementType::ELEMENT_TYPE_I)
-            }
-            TypeSignature::ByRef(_) => Some(ADDRESS.to_vec()),
-            _ if self.is_object() => element(CorElementType::ELEMENT_TYPE_OBJECT),
-            _ => None,
-        }
-    }
 }
 
 /// Returns the size of an object or struct, and the fields that its own class adds by their places.
@@ -802,6 +796,30 @@ fn parse_type(signature: &[u8]) -> Result<TypeSignature, clr_profiler_il::Error>
         Signature::Field(signature) => Ok(signature),
         _ => Err(ErrorKind::InvalidSignature.into()),
     }
+}
+
+/// Returns the bytes of the result's type in the signature of a method, without modifiers.
+fn result_type(signature: &[u8]) -> Option<&[u8]> {
+    let (kind, mut rest) = signature.split_first()?;
+    // The number of type parameters comes first, if it has any, and then that of all others.
+    let is_generic = kind & CorCallingConvention::IMAGE_CEE_CS_CALLCONV_GENERIC.bits() != 0;
+    for _ in 0..=u8::from(is_generic) {
+        rest = &rest[uncompress_data(rest)?.1..];
+    }
+    let modifiers = [
+        CorElementType::ELEMENT_TYPE_CMOD_REQD.0 as u8,
+        CorElementType::ELEMENT_TYPE_CMOD_OPT.0 as u8,
+    ];
+    while modifiers.contains(rest.first()?) {
+        rest = &rest[1 + uncompress_data(&rest[1..])?.1..];
+    }
+    if rest[0] == CorElementType::ELEMENT_TYPE_VOID.0 as u8 {
+        return Some(&rest[..1]);
+    }
+    // No type starts with another one, so the shortest that makes sense is the right one.
+    (1..=rest.len())
+        .map(|len| &rest[..len])
+        .find(|bytes| parse_type(bytes).is_ok())
 }
 
 /// Opens the metadata of a module, for writing if the flags say so.
@@ -856,5 +874,24 @@ fn keyword(element: u8) -> &'static str {
         0x19 => "nuint",
         0x1c => "object",
         _ => "?",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_type_of_the_result() {
+        // `ref readonly int` with one parameter, `List<string>[]` in a generic method and `void`.
+        assert_eq!(
+            result_type(&[0x00, 1, 0x1f, 0x05, 0x10, 0x08, 0x0e]),
+            Some(&[0x10, 0x08][..])
+        );
+        let list = [0x1d, 0x15, 0x12, 0x09, 0x01, 0x0e];
+        let method = [&[0x10, 1, 2][..], &list, &[0x08, 0x08]].concat();
+        assert_eq!(result_type(&method), Some(&list[..]));
+        assert_eq!(result_type(&[0x20, 0, 0x01]), Some(&[0x01][..]));
+        assert_eq!(result_type(&[0x20, 0]), None);
     }
 }

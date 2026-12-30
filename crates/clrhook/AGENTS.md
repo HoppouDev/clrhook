@@ -44,7 +44,8 @@ Each type also gets to `prepare` itself, for which `value!` structs compare thei
 All mistakes are collected before the attach fails.
 Then the installation adds the call to a copy of the method's code: the arguments, the address of the function and a `calli` with its signature.
 After the call of a hook that can skip, the method returns unless the hook says `Flow::Run`.
-Every hook gets one more argument at the end, the place where it writes the result of a skipped method, which is null if there is none.
+Every hook gets one more argument at the end, the place where it writes the result for the caller, which is null if there is none.
+An object from there passes a `castclass` before the method returns it, because Rust can't check interfaces and generic classes.
 An `after` hook is called before every `ret`.
 The result waits in a new local variable meanwhile, because nothing on the stack has an address, and the method returns what is in there after the hooks.
 The default managed calling convention of that `calli` equals the C calling convention for the types in use, and doesn't tell the garbage collector that it may run.

@@ -331,6 +331,48 @@ hooks! {
         place.x = 0.25;
     }
 
+    "MyApp.Methods:Rival" => fn on_rival(
+        first: Player, _second: Player,
+    ) -> ControlFlow<Option<Player>> {
+        first.friend().map_or(ControlFlow::Continue(()), |friend| ControlFlow::Break(Some(friend)))
+    }
+
+    after "MyApp.Methods:Rival" => fn after_rival(
+        rival: Option<Player>, _first: Player, second: Player,
+    ) -> ControlFlow<Option<Player>> {
+        println!("hook: {:?}", rival.map(|rival| rival.name()));
+        ControlFlow::Break(second.alive().then_some(second))
+    }
+
+    after "MyApp.Methods:Rival" => fn after_rival_again(
+        _rival: Option<Player>, _first: Player, _second: Player,
+    ) {
+        println!("hook: never");
+    }
+
+    after "MyApp.Methods:Nearest" => fn after_nearest(
+        _nearest: Object, _player: Player, rock: Rock,
+    ) -> ControlFlow<Option<Rock>> {
+        ControlFlow::Break(Some(rock))
+    }
+
+    "MyApp.Methods:Longest" => fn on_longest(
+        _first: Object, second: Object,
+    ) -> ControlFlow<Option<Object>> {
+        ControlFlow::Break(Some(second))
+    }
+
+    "MyApp.Methods:Title" => fn on_title(player: Player, fallback: Option<Str>) -> ControlFlow<Option<Str>> {
+        match fallback {
+            Some(_) => ControlFlow::Break(Some(player.name())),
+            None => ControlFlow::Break(None),
+        }
+    }
+
+    "MyApp.Methods:Clone" => fn on_clone(_player: Player, name: Object) -> ControlFlow<Option<Object>> {
+        ControlFlow::Break(Some(name))
+    }
+
     after "MyApp.Methods:First" => fn after_first(first: &Cell<i32>, _numbers: Object) {
         first.set(first.get() + 100);
     }

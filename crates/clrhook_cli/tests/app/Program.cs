@@ -164,6 +164,26 @@ static class Program
                 Console.WriteLine($"{News.Entry(3)} {News.Ship(may, 4)} {News.Wrap(5)}");
                 Console.WriteLine(News.CountWrong(one => $"{News.Ship(may, one)}" == $"True <late 0  [] (, ) Red False 0 <>> 7 note {one} (1 2 3) [{one}] (entry {one}, {one}) May"));
                 break;
+            case "new arguments":
+                Player amy = new("Amy");
+                Console.WriteLine(News.Describe("text", amy, new() { Note = "old", Owner = amy }, [1, 2], 3, false, new Rock(), null));
+                Console.WriteLine(News.Describe(null, amy, default, [], 4, true, new Rock(), 5));
+                Console.WriteLine($"{News.Greet(amy, "Ben")}, {News.Greet(amy, "nobody")}");
+                Console.WriteLine($"{News.Label(0) ?? "null"} {News.Label(1)} {News.Label(2)} {News.Pack(1)} {News.Send("sent", 1).Result}");
+                foreach (object other in new object[] { new Player("Cat"), "text" })
+                {
+                    try
+                    {
+                        Console.WriteLine(News.Replace(amy, other));
+                    }
+                    catch (InvalidCastException)
+                    {
+                        Console.WriteLine("no player");
+                    }
+                }
+                Console.WriteLine(News.CountWrong(one => News.Greet(amy, $"{one}") == $"Amy greets the great {one}"));
+                Console.WriteLine(News.CountWrongTasks(async one => (await News.Send($"{one}", one))?.ToString() == $"new <{one}> {one + 1} 0  [] (, ) Red False 0 <>").Result);
+                break;
             case "generic structs":
                 Console.WriteLine($"{Methods.Half((int?)8)?.ToString() ?? "null"} {Methods.Half(null)?.ToString() ?? "null"} {Methods.Split(0)} {Methods.Split(3)} {Methods.Enter(("Ida", 5))}");
                 break;

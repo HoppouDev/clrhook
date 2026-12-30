@@ -30,6 +30,8 @@ pub struct Parameter {
     /// The type as the library writes it.
     pub(crate) name: &'static str,
     pub(crate) raw: &'static [u8],
+    /// How the method makes the new value, if the hook takes a slot.
+    pub(crate) slot: Option<Kind>,
     pub(crate) matches: fn(CsType<'_>) -> bool,
     /// The same for what the hook can change: arguments before the method runs, and its result after it.
     pub(crate) matches_changeable: fn(CsType<'_>) -> bool,
@@ -76,6 +78,7 @@ impl Parameter {
         Self {
             name,
             raw: T::RAW,
+            slot: T::SLOT,
             matches: T::matches,
             matches_changeable: T::matches_changeable,
             prepare: T::prepare,

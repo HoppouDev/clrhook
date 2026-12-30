@@ -13,8 +13,6 @@ use crate::task::Completion;
 /// The flag in the first byte of a large header that makes local variables start as zero.
 const ZEROED: u8 = 0x10;
 
-/// How many places on the stack a check takes, on top of what the function returns.
-const CHECK_STACK: usize = 2;
 /// How many bytes a handler takes behind the code.
 const CLAUSE_LENGTH: usize = 24;
 
@@ -25,7 +23,9 @@ pub(crate) struct Call {
     pub(crate) signature: Token,
     /// What puts the arguments of the function on the stack.
     pub(crate) loads: Vec<Instruction>,
-    /// What checks the arguments that the function has changed, for which it needs `CHECK_STACK` places.
+    /// What checks and makes the arguments that the function has changed.
+    ///
+    /// In all code from here on, a branch counts the instructions up to its target, as `skip` returns it.
     pub(crate) checks: Vec<Instruction>,
     /// What puts the result of the hook on the stack, if it can make the method return at once.
     pub(crate) skip: Option<Vec<Instruction>>,
@@ -101,9 +101,11 @@ pub(crate) fn add_calls(body: &[u8], changes: &Changes) -> Result<Vec<u8>, Error
         .chain(awaited)
         .collect();
     // The function is on the stack with its arguments.
-    let loads = calls.iter().map(|call| call.loads.len().max(CHECK_STACK));
-    let skips = calls.iter().flat_map(|call| &call.skip);
-    let needed = (loads.max().unwrap_or(0) + 1).max(skips.map(Vec::len).max().unwrap_or(0)) as u16;
+    let codes = calls
+        .iter()
+        .flat_map(|call| [&call.loads, &call.checks].into_iter().chain(&call.skip));
+    // No instruction in there puts more than one value on the stack.
+    let needed = (codes.map(Vec::len).max().unwrap_or(0) + 1) as u16;
     editor.set_max_stack(editor.max_stack().max(needed));
     let new = editor.emit()?;
     match &changes.awaited {
@@ -216,17 +218,54 @@ fn insert(
         }
         let next = labels.next().ok_or(ErrorKind::InvalidCil)?;
         drop(labels);
-        editor.insert_before(next, call.instructions())?;
+        insert_code(editor, next, &call.instructions())?;
         if let Some(load) = &call.skip {
             // `Flow::Run` is 0.
             editor.insert_branch_before(next, Opcode::BRFALSE, next)?;
-            editor.insert_before(next, load.iter().cloned())?;
+            insert_code(editor, next, load)?;
             if let Some((end, result)) = end {
                 editor.insert_before(next, [Instruction::stloc(result)])?;
                 editor.insert_branch_before(next, Opcode::LEAVE, end)?;
             } else {
                 editor.insert_before(next, [Instruction::ret()])?;
             }
+        }
+    }
+    Ok(())
+}
+
+/// Returns a branch over the next instructions, or back if there are fewer than none, for [`insert_code`].
+pub(crate) fn skip(opcode: Opcode, count: usize) -> Instruction {
+    Instruction {
+        opcode,
+        operand: Operand::InlineBrTarget(count as i32 + 1),
+    }
+}
+
+/// Inserts code in which each branch counts the instructions up to its target.
+fn insert_code(editor: &mut MethodEditor, next: Label, code: &[Instruction]) -> Result<(), Error> {
+    let is_branch = |one: &Instruction| matches!(one.operand, Operand::InlineBrTarget(_));
+    // The editor needs the target first, so something else takes the place of a branch until all are there.
+    let others = code.iter().map(|one| {
+        if is_branch(one) {
+            Instruction::nop()
+        } else {
+            one.clone()
+        }
+    });
+    editor.insert_before(next, others)?;
+    if !code.iter().any(is_branch) {
+        return Ok(());
+    }
+    let labels: Vec<_> = editor.labels().collect();
+    let end = labels.iter().position(|one| *one == next);
+    let start = end.ok_or(ErrorKind::InvalidCil)? - code.len();
+    for (index, one) in code.iter().enumerate() {
+        if let Operand::InlineBrTarget(distance) = one.operand {
+            let target = (start + index).checked_add_signed(distance as isize);
+            let target = target.and_then(|target| labels.get(target));
+            let target = *target.ok_or(ErrorKind::InvalidCil)?;
+            editor.insert_branch_before(labels[start + index], one.opcode, target)?;
         }
     }
     Ok(())
@@ -323,6 +362,32 @@ mod tests {
             format!("{:?}", method.instructions[3].operand),
             "InlineBrTarget(1)"
         );
+    }
+
+    #[test]
+    fn counts_the_instructions_up_to_the_target_of_a_branch() {
+        let checks = vec![
+            Instruction::ldc_i4(1),
+            skip(Opcode::BRTRUE, 2),
+            Instruction::ldc_i8(2),
+            Instruction::pop(),
+            Instruction::ldc_i4(3),
+            skip(Opcode::BRFALSE, 0),
+        ];
+        let call = Call {
+            checks,
+            ..call(&[])
+        };
+        let body = add_calls(&[0x06, 0x2a], &before(vec![call])).unwrap();
+        let method = Method::parse(&body).unwrap();
+        let branches: Vec<_> = method.instructions[4..]
+            .iter()
+            .filter(|one| matches!(one.operand, Operand::InlineBrTarget(_)))
+            .map(|one| one.operand.clone())
+            .collect();
+        // The `nop` behind each branch comes on top of the 10 bytes in between.
+        let expected = [11, 1].map(Operand::InlineBrTarget);
+        assert_eq!(branches, expected);
     }
 
     #[test]

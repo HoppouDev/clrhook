@@ -14,6 +14,7 @@ Everything that runs inside the program belongs here, and nothing here knows how
 | `object.rs` | The Rust types for strings, arrays and other objects |
 | `hook.rs` | What `hooks!` makes of a hook, and what surrounds its call |
 | `com.rs` | The COM objects by which the runtime enters the library |
+| `slot.rs` | Arguments and results that a hook can replace |
 | `make.rs` | Making C# values of what a hook returns |
 | `install.rs` | Checking the hooks and changing the methods |
 | `layout.rs` | Looking up declared classes and structs with their fields |
@@ -55,6 +56,8 @@ That can include objects, which the garbage collector has to find there, so the 
 Its order in memory is up to the runtime, and the attach stores the place of each input for the hook.
 A new struct also has a place in that variable, where the method fills it field by field, because not every struct has a constructor for that.
 For a new string or array, the hook leaves the address of a copy, and the method makes an object of that length and calls back into Rust to fill it.
+A `Slot` works the same for an argument, but the hook gets the address of a variable with two more addresses, that of the old value and that for the new one.
+The hook sets the second to null when it has left a new value, and only then does the method make that and store it.
 An `after` hook is called before every `ret`.
 The result waits in a new local variable meanwhile, because nothing on the stack has an address, and the method returns what is in there after the hooks.
 The code of an `async` method is in the `MoveNext` of a class that the compiler makes, which an attribute of the method names.

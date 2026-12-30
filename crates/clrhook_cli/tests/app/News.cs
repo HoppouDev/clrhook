@@ -27,6 +27,38 @@ internal static class News
     internal static Parcel Ship(Player owner, int number) => default;
     internal static object? Wrap(int number) => null;
 
+    internal static string Describe(string? text, Player player, Parcel parcel, int[] numbers, sbyte small, bool flag, IEntity entity, object? any) =>
+        $"{text} {player} {parcel.Note} {parcel.Owner} {string.Join(',', numbers)} {small} {flag} {entity} {any}";
+
+    internal static string Greet(Player player, string name) => $"{player} greets {name}";
+    internal static Player Replace(Player player, object other) => player;
+    internal static string? Label(int number) => number == 0 ? null : $"label {number}";
+    internal static Load Pack(int number) => new($"load {number}");
+
+    internal static async Task<Load?> Send(string label, int number)
+    {
+        await Task.Yield();
+        return new($"{label} {number}");
+    }
+
+    // Does the same without blocking the threads that the tasks need.
+    internal static async Task<int> CountWrongTasks(Func<int, Task<bool>> isRight)
+    {
+        int wrong = 0;
+        await Parallel.ForAsync(0, 20_000, async (number, _) =>
+        {
+            if (number % 200 == 0)
+            {
+                GC.Collect(0);
+            }
+            if (!await isRight(number))
+            {
+                Interlocked.Increment(ref wrong);
+            }
+        });
+        return wrong;
+    }
+
     // Counts the wrong results of a method on some threads, while others force garbage collections.
     internal static int CountWrong(Func<int, bool> isRight)
     {

@@ -583,34 +583,39 @@ impl Module {
         }
     }
 
-    /// Adds types to the local variables of a method, and returns the index of the first and a token for all.
+    /// Returns how many local variables a signature has, and the bytes behind that number.
+    pub(crate) fn locals(&self, locals: Token) -> Result<(u16, &[u8]), Error> {
+        if locals.is_nil() {
+            return Ok((0, &[]));
+        }
+        let invalid = || clr_profiler_il::Error::from(ErrorKind::InvalidSignature);
+        let (mut signature, mut len) = (ptr::null(), 0);
+        // SAFETY: There is room for the signature and its length.
+        check("GetSigFromToken", unsafe {
+            self.import
+                .GetSigFromToken(locals.as_raw(), &mut signature, &mut len)
+        })?;
+        // SAFETY: The call has returned a signature with its length, which lives as long as the module.
+        let signature = unsafe { slice::from_raw_parts(signature, len as usize) };
+        let kind = CorCallingConvention::IMAGE_CEE_CS_CALLCONV_LOCAL_SIG.bits();
+        let signature = signature.strip_prefix(&[kind]).ok_or_else(invalid)?;
+        let (count, len) = uncompress_data(signature).ok_or_else(invalid)?;
+        Ok((count as u16, &signature[len..]))
+    }
+
+    /// Returns a signature with more local variables behind the old ones.
     pub(crate) fn add_locals(
         &self,
         runtime: &ICorProfilerInfo10,
         locals: Token,
         added: &[Vec<u8>],
-    ) -> Result<(u16, Token), Error> {
-        let invalid = || clr_profiler_il::Error::from(ErrorKind::InvalidSignature);
+    ) -> Result<Token, Error> {
+        let (count, old) = self.locals(locals)?;
+        let count = compress_data(u32::from(count) + added.len() as u32)
+            .ok_or_else(|| clr_profiler_il::Error::from(ErrorKind::InvalidSignature))?;
         let kind = CorCallingConvention::IMAGE_CEE_CS_CALLCONV_LOCAL_SIG.bits();
-        let (none, mut old, mut len) = ([kind, 0], ptr::null(), 0);
-        let old = if locals.is_nil() {
-            &none
-        } else {
-            // SAFETY: There is room for the signature and its length.
-            check("GetSigFromToken", unsafe {
-                self.import
-                    .GetSigFromToken(locals.as_raw(), &mut old, &mut len)
-            })?;
-            // SAFETY: The call has returned a signature with its length, which lives as long as the module.
-            unsafe { slice::from_raw_parts(old, len as usize) }
-        };
-        let old = old.strip_prefix(&[kind]).ok_or_else(invalid)?;
-        let (count, len) = uncompress_data(old).ok_or_else(invalid)?;
-        let mut signature = vec![kind];
-        signature.extend(compress_data(count + added.len() as u32).ok_or_else(invalid)?);
-        signature.extend(&old[len..]);
-        signature.extend(added.concat());
-        Ok((count as u16, self.signature_token(runtime, &signature)?))
+        let signature = [&[kind], &count[..], old, &added.concat()].concat();
+        Ok(self.signature_token(runtime, &signature)?)
     }
 
     /// Returns a token for a signature, which the module gets if it has none like it.

@@ -93,7 +93,7 @@ macro_rules! hooks {
                         $crate::private::run($target, |_scope| {
                             // SAFETY: The method has a parameter that matches the type.
                             let outcome = $hook($(unsafe { <$type as $crate::Type>::load($parameter, _scope) }
-                                .ok_or(stringify!($parameter))?),*);
+                                .ok_or(stringify!($parameter))?.into()),*);
                             // SAFETY: The method hands over the place that the outcome needs.
                             Ok(unsafe { $crate::private::Outcome::flow(outcome, place) })
                         })

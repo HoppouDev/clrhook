@@ -572,6 +572,39 @@ fn makes_structs_with_new_objects() {
 }
 
 #[test]
+fn replaces_arguments_and_results_with_new_objects() {
+    check_change(
+        "new arguments",
+        &[
+            "text Amy old Amy 1,2 3 False a rock ",
+            " Amy    4 True a rock 5",
+            "Amy greets Ben, Amy greets nobody",
+            "null label 1 label 2 load 1 0  [] (, ) Red False 0 <> sent 1 0  [] (, ) Red False 0 <>",
+            "Amy",
+            "Amy",
+            "20000",
+            "20000",
+        ],
+        &[
+            "hook: a new player",
+            "hook: a new player",
+            "new text Zoe not Some(\"old\") Amy 2,1 -7 False Amy (boxed, 1)",
+            "nothing Amy    4 False a rock 5",
+            "Amy greets the great Ben, Amy greets the great nobody",
+            "hook: no label",
+            "hook: <label 1>",
+            "hook: label 2",
+            "no label <label 1> label 2 new 1 0  [] (, ) Red False 0 <> new <sent> 2 0  [] (, ) Red False 0 <>",
+            "hook: a new player",
+            "Cat",
+            "no player",
+            "0",
+            "0",
+        ],
+    );
+}
+
+#[test]
 fn changes_results_that_are_generic_structs() {
     check_change(
         "generic structs",
@@ -728,6 +761,10 @@ const MISTAKES: &[&str] = &[
     "MyApp.Methods:Relay: the hook takes (i64), but after the method it takes (int) and can only change the result",
     "MyApp.Box`1:Take: the hook takes (Object), but after the method it takes (T) and can only change the result",
     "MyApp.Methods:Visit: the hook returns ControlFlow<i32>, which isn't possible for a method that returns MyApp.IEntity",
+    "MyApp.News:Greet: the hook takes (Object, Slot<Object, i32>), but the method takes (MyApp.Player, string)",
+    "MyApp.News:Greet: the hook takes (Slot<Object, NewRock>, Str), but the method takes (MyApp.Player, string)",
+    "MyApp.News:Greet: MyApp.Player has no constructor that takes (i32), but one that takes (string)",
+    "MyApp.News:Greet: the hook takes (Str, Object, Slot<Str, String>), but after the method it takes (string, MyApp.Player, string) and can only change the result",
     "System.ValueTuple`2<byte, double>: the field Item2 is of the type double, not f32",
     "System.ValueTuple`2<System.Nullable`1<int>, int>: it takes 16 bytes in C# and 12 in Rust, so put `#[repr(align(8))]` in front of it",
     "System.Nullable`1: System.Nullable`1 is generic, so add its types, as in `System.Nullable`1<int>`",

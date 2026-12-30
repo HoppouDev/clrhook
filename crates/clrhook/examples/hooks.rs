@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use clrhook::{Flow, Object, Str, class, hooks, new, value};
+use clrhook::{Flow, Object, Slot, Str, class, hooks, new, value};
 
 value! {
     struct Vector3 = "System.Numerics.Vector3" {
@@ -150,6 +150,20 @@ class! {
         friend = "Friend": Option<Player>,
         name = "Name": Str,
         health = "Health": f64,
+    }
+}
+
+class! {
+    struct Parcel = "MyApp.Parcel" {
+        note = "Note": Option<Str>,
+        owner = "Owner": Option<Player>,
+    }
+}
+
+class! {
+    struct Load = "MyApp.Load" {
+        // The compiler names the field of a constructor's parameter like this.
+        label = "<label>P": Str,
     }
 }
 
@@ -685,6 +699,81 @@ hooks! {
 
     "MyApp.News:Wrap" => fn on_wrap(number: i32) -> ControlFlow<NewScore> {
         ControlFlow::Break(NewScore { name: "boxed".to_owned(), score: number })
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the method has as many")]
+    "MyApp.News:Describe" => fn on_describe(
+        text: Slot<Option<Str>, String>, player: Slot<Player, NewPlayer>, parcel: Slot<Parcel, NewParcel>,
+        numbers: Slot<&[i32], Vec<i32>>, small: Slot<i8, i8>, flag: Slot<bool, bool>,
+        entity: Slot<Object, Option<Player>>, any: Slot<Option<Object>, NewScore>,
+    ) {
+        // The second call leaves some of the arguments as they are.
+        let Some(old) = text.get() else {
+            text.set("nothing".to_owned());
+            let other = !flag.get();
+            flag.set(other);
+            return;
+        };
+        text.set(format!("new {old}"));
+        let (owner, note) = (parcel.get().owner(), format!("not {:?}", parcel.get().note()));
+        parcel.set(NewParcel {
+            open: false,
+            size: 0,
+            load: NewLabel { label: String::new() + "in" },
+            note,
+            place: Position { layer: 0, x: 0.0, y: 0 },
+            sizes: Vec::new(),
+            entry: NewEntry { number: MaybeInt { has_value: 0, value: 0 }, text: String::new() },
+            owner,
+        });
+        let reversed = numbers.get().iter().rev().copied().collect();
+        numbers.set(reversed);
+        let less = small.get() - 10;
+        small.set(less);
+        entity.set(Some(player.get()));
+        player.set(NewPlayer { name: "Zoe".to_owned() });
+        any.set(NewScore { name: "boxed".to_owned(), score: 1 });
+    }
+
+    "MyApp.News:Greet" => fn on_greet_new(_player: Object, name: Slot<Str, String>) {
+        let new = format!("great {}", name.get());
+        name.set(new);
+    }
+
+    "MyApp.News:Greet" => fn on_greet_again(_player: Object, name: Slot<Str, String>) {
+        let new = format!("the {}", name.get());
+        name.set(new);
+    }
+
+    "MyApp.News:Replace" => fn on_replace(player: Slot<Object, Option<Object>>, other: Object) {
+        player.set(Some(other));
+    }
+
+    after "MyApp.News:Label" => fn after_label(label: Slot<Option<Str>, String>, number: i32) {
+        match label.get() {
+            None => label.set("no label".to_owned()),
+            Some(old) if number == 1 => label.set(format!("<{old}>")),
+            Some(_) => {}
+        }
+    }
+
+    after "MyApp.News:Label" => fn after_label_again(label: Str, _number: i32) {
+        println!("hook: {label}");
+    }
+
+    after "MyApp.News:Pack" => fn after_pack_new(load: Slot<Object, NewLabel>, number: i32) {
+        load.set(NewLabel { label: format!("new {number}") });
+    }
+
+    "MyApp.News:Send" => fn on_send(label: Slot<Str, String>, number: &mut i32) {
+        *number += 1;
+        let new = format!("<{}>", label.get());
+        label.set(new);
+    }
+
+    after async "MyApp.News:Send" => fn after_send(load: Slot<Load, NewLabel>) {
+        let label = format!("new {}", load.get().label());
+        load.set(NewLabel { label });
     }
 
     "MyApp.Methods:Failure" => fn on_failure(text: Option<Str>) -> ControlFlow<NewError> {

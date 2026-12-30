@@ -669,6 +669,16 @@ impl Kind {
     }
 }
 
+/// Returns the type of a variable for the two addresses of a `Slot`.
+pub(crate) fn slot(user: Class<'_>, program: &Program) -> Result<Vec<u8>, MakeError> {
+    let address = Variable::address(program)?;
+    let (pair, first, second) = address.clone().pair(&address, user, program)?;
+    if [first, second] != [0, size_of::<usize>()] {
+        return Err(metadata::Error::Classes.into());
+    }
+    Ok(pair.signature)
+}
+
 /// The parameters of the constructor that makes a string of one character.
 const REPEATED: [TypeSignature; 2] = [
     TypeSignature::Primitive(CorElementType::ELEMENT_TYPE_CHAR.0 as u8),

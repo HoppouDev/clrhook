@@ -2,14 +2,14 @@
 
 use std::collections::BTreeMap;
 
-use clr_profiler_il::{Instruction, MethodHeader, compress_data};
+use clr_profiler_il::{Instruction, MethodHeader, Opcode, compress_data};
 use clr_profiler_sys::{
     COR_PRF_MONITOR, COR_PRF_REJIT_FLAGS, CorElementType, ICorProfilerInfo10, IUnknown, ModuleID,
     ULONG, mdMethodDef,
 };
 use thiserror::Error;
 
-use crate::body::{Awaited, Call, Changes, add_calls, has_tail_call};
+use crate::body::{Awaited, Call, Changes, add_calls, has_tail_call, skip};
 use crate::hook::{Hook, Parameter};
 use crate::layout::Layouts;
 use crate::make::{self, Kind, MakeError};
@@ -160,61 +160,70 @@ fn new_code(program: &Program, targets: &[Target<'_>]) -> Result<Vec<u8>, MakeEr
     let (awaited, others): (Vec<_>, Vec<_>) =
         targets.iter().partition(|one| one.completion.is_some());
     let (after, before): (Vec<_>, Vec<_>) = others.into_iter().partition(|one| one.hook.after);
-    let mut added = Vec::new();
+    let old = MethodHeader::parse(code).map_err(metadata::Error::from)?;
+    let old = old.local_var_sig_tok();
+    let mut locals = Locals {
+        first: module.locals(old)?.0,
+        added: Vec::new(),
+    };
     let using = before.iter().filter(|one| one.hook.skip.is_some());
     let result = using
         .chain(&after)
         .find_map(|one| result_type(&one.method, program));
-    added.extend(result.clone());
+    let result = result.map(|one| locals.add(one));
+    let calls = |targets: &[&Target<'_>], result: Option<u16>, locals: &mut Locals| {
+        let calls = targets.iter().map(|one| {
+            let result = result.unwrap_or_default();
+            call(one.hook, &one.method, program, result, locals)
+        });
+        calls.collect::<Result<Vec<_>, _>>()
+    };
     let completion = awaited
         .first()
         .and_then(|one| Some((one, one.completion.as_ref()?)));
-    let own = added.len();
-    if let Some((target, completion)) = completion {
-        added.extend(result_type(&target.method, program));
-        let by_ref = [CorElementType::ELEMENT_TYPE_BYREF.0 as u8];
-        added.push([&by_ref[..], &completion.builder].concat());
-        added.push(OBJECT.to_vec());
-    }
-    // Each hook that has the method make its result also gets a variable for what that needs.
-    let first = added.len();
-    if !added.is_empty() {
-        for target in before.iter().chain(&after).chain(&awaited) {
-            added.push(variable(target.hook, &target.method, program)?);
-        }
-    }
-    let old = MethodHeader::parse(code).map_err(metadata::Error::from)?;
-    let runtime = &program.runtime;
-    let (index, locals) = if added.is_empty() {
-        (0, None)
-    } else {
-        let (index, locals) = module.add_locals(runtime, old.local_var_sig_tok(), &added)?;
-        (index, Some(locals))
-    };
-    let own = index + own as u16;
-    let mut variables = index + first as u16..;
-    let mut calls = |targets: Vec<&Target<'_>>, value| -> Result<Vec<_>, MakeError> {
-        let calls = targets.iter().zip(&mut variables);
-        calls
-            .map(|(one, variable)| call(one.hook, &one.method, program, value, variable))
-            .collect()
-    };
-    let (before, after) = (calls(before, index)?, calls(after, index)?);
-    let changes = Changes {
-        locals,
-        before,
-        after,
-        result: result.map(|_| index),
-        awaited: match completion {
-            Some((_, completion)) => Some(Awaited {
-                calls: calls(awaited.clone(), own)?,
+    let awaited = match completion {
+        Some((target, completion)) => {
+            let value = result_type(&target.method, program).unwrap_or_default();
+            let value = locals.add(value);
+            let by_ref = [CorElementType::ELEMENT_TYPE_BYREF.0 as u8];
+            locals.add([&by_ref[..], &completion.builder].concat());
+            locals.add(OBJECT.to_vec());
+            Some(Awaited {
+                calls: calls(&awaited, Some(value), &mut locals)?,
                 completion: completion.clone(),
-                locals: own,
-            }),
-            None => None,
+                locals: value,
+            })
+        }
+        None => None,
+    };
+    let changes = Changes {
+        before: calls(&before, result, &mut locals)?,
+        after: calls(&after, result, &mut locals)?,
+        result,
+        awaited,
+        locals: if locals.added.is_empty() {
+            None
+        } else {
+            Some(module.add_locals(&program.runtime, old, &locals.added)?)
         },
     };
     Ok(add_calls(code, &changes).map_err(metadata::Error::from)?)
+}
+
+/// New local variables for a method.
+struct Locals {
+    /// The index of the first one.
+    first: u16,
+    /// The types of all.
+    added: Vec<Vec<u8>>,
+}
+
+impl Locals {
+    /// Adds one and returns its index.
+    fn add(&mut self, signature: Vec<u8>) -> u16 {
+        self.added.push(signature);
+        self.first + self.added.len() as u16 - 1
+    }
 }
 
 /// Returns the type of a variable for the result of a method, unless it has none.
@@ -229,13 +238,6 @@ fn result_type(method: &Method<'_>, program: &Program) -> Option<Vec<u8>> {
     } else {
         method.result_signature.clone()
     })
-}
-
-/// Returns the type of the variable in which a hook leaves what the method needs to make its result.
-fn variable(hook: &Hook, method: &Method<'_>, program: &Program) -> Result<Vec<u8>, MakeError> {
-    let result = CsType::new(program, method.class.module, &method.result);
-    let kind = hook.skip.map_or(Kind::Run, |skip| skip.kind);
-    Ok(kind.variable(result, method.class, program)?.signature)
 }
 
 /// Where a method has what it hands over.
@@ -351,8 +353,11 @@ fn find_method<'a>(hook: &'static Hook, program: &'a Program) -> Result<Target<'
         return Err(HookError::RuntimeAsync("skipping"));
     }
     // Everything that can be wrong with what the hook makes comes to light here.
-    variable(hook, &method, program)?;
-    call(hook, &method, program, 0, 0)?;
+    let mut locals = Locals {
+        first: 0,
+        added: Vec::new(),
+    };
+    call(hook, &method, program, 0, &mut locals)?;
     Ok(Target {
         hook,
         method,
@@ -369,8 +374,10 @@ fn changed<'a>(
     let types = handed_over(hook, method, program);
     let pairs = hook.parameters.iter().zip(types);
     pairs
-        // Only `&mut T` fits without matching.
-        .filter(|(parameter, (_, cs_type))| !(parameter.matches)(*cs_type))
+        // Apart from slots, only `&mut T` fits without matching.
+        .filter(|(parameter, (_, cs_type))| {
+            parameter.slot.is_none() && !(parameter.matches)(*cs_type)
+        })
         .map(|(_, one)| one)
         .collect()
 }
@@ -413,13 +420,13 @@ fn fits(hook: &Hook, method: &Method<'_>, program: &Program) -> bool {
 
 /// Returns the call of a hook that fits, whose signature ECMA-335 encodes like that of a static method.
 ///
-/// `result` is the index of the variable for the result of the method, and `variable` that of the hook's own.
+/// `result` is the index of the variable for the result of the method.
 fn call(
     hook: &Hook,
     method: &Method<'_>,
     program: &Program,
     result: u16,
-    variable: u16,
+    locals: &mut Locals,
 ) -> Result<Call, MakeError> {
     let count = compress_data(hook.parameters.len() as u32 + 1)
         .expect("a function should have fewer parameters than fit into 29 bits");
@@ -431,7 +438,7 @@ fn call(
     let mut signature = vec![0];
     signature.extend(count);
     signature.push(returned.0 as u8);
-    let mut loads = Vec::new();
+    let (mut loads, mut checks) = (Vec::new(), Vec::new());
     let types = handed_over(hook, method, program);
     for (parameter, (source, cs_type)) in hook.parameters.iter().zip(types) {
         // A `ref` is an address already.
@@ -442,32 +449,39 @@ fn call(
         } else {
             parameter.raw
         });
-        match (source, needs_address) {
-            (Source::Argument(index), false) => loads.push(Instruction::ldarg(index)),
-            (Source::Argument(index), true) => loads.push(Instruction::ldarga(index)),
-            (Source::Result, false) => loads.push(Instruction::ldloc(result)),
-            (Source::Result, true) => loads.push(Instruction::ldloca(result)),
+        if let Some(kind) = parameter.slot {
+            let slot = Slot {
+                place: locals.add(make::slot(method.class, program)?),
+                new: locals.add(kind.variable(cs_type, method.class, program)?.signature),
+            };
+            loads.extend(slot.fill(source.address(result)));
+            let made = [Instruction::ldloca(slot.new)];
+            let made = kind.make(&made, cs_type, method.class, program)?;
+            checks.extend(slot.take(made, source.store(result)));
+        } else if needs_address {
+            loads.push(source.address(result));
+        } else {
+            loads.push(source.load(result));
         }
     }
     // Last comes the place for a result from the hook, or null.
     signature.push(CorElementType::ELEMENT_TYPE_I.0 as u8);
     let kind = hook.skip.map_or(Kind::Run, |skip| skip.kind);
-    loads.push(match kind {
-        Kind::Run | Kind::Nothing => Instruction::ldc_i4(0),
-        _ => Instruction::ldloca(variable),
-    });
-    loads.push(Instruction::conv_u());
-    let mut checks = Vec::new();
-    for (source, cs_type) in changed(hook, method, program) {
-        let address = match source {
-            Source::Argument(index) => Instruction::ldarga(index),
-            Source::Result => Instruction::ldloca(result),
-        };
-        checks.extend(make::checks(&[address], cs_type, method.class, program)?);
-    }
     let made = CsType::new(program, method.class.module, &method.result);
-    let address = [Instruction::ldloca(variable)];
-    let made = kind.make(&address, made, method.class, program)?;
+    let made = if matches!(kind, Kind::Run | Kind::Nothing) {
+        loads.push(Instruction::ldc_i4(0));
+        Vec::new()
+    } else {
+        let variable = locals.add(kind.variable(made, method.class, program)?.signature);
+        let address = Instruction::ldloca(variable);
+        loads.push(address.clone());
+        kind.make(&[address], made, method.class, program)?
+    };
+    loads.push(Instruction::conv_u());
+    for (source, cs_type) in changed(hook, method, program) {
+        let address = [source.address(result)];
+        checks.extend(make::checks(&address, cs_type, method.class, program)?);
+    }
     let module = method.class.module;
     let signature = module.signature_token(&program.runtime, &signature);
     Ok(Call {
@@ -477,6 +491,72 @@ fn call(
         checks,
         skip: hook.skip.map(|_| made),
     })
+}
+
+impl Source {
+    /// Returns what puts the value on the stack, where `result` is the variable for the result.
+    fn load(self, result: u16) -> Instruction {
+        match self {
+            Self::Argument(index) => Instruction::ldarg(index),
+            Self::Result => Instruction::ldloc(result),
+        }
+    }
+
+    /// Returns what puts the address of the value on the stack.
+    fn address(self, result: u16) -> Instruction {
+        match self {
+            Self::Argument(index) => Instruction::ldarga(index),
+            Self::Result => Instruction::ldloca(result),
+        }
+    }
+
+    /// Returns what replaces the value with that on the stack.
+    fn store(self, result: u16) -> Instruction {
+        match self {
+            Self::Argument(index) => Instruction::starg(index),
+            Self::Result => Instruction::stloc(result),
+        }
+    }
+}
+
+/// The local variables behind a `Slot`.
+struct Slot {
+    /// The one that the hook gets, with the addresses of the old value and of the other variable.
+    place: u16,
+    /// The one for what the method needs to make the new value.
+    new: u16,
+}
+
+impl Slot {
+    /// Returns what fills the first variable and puts its address on the stack.
+    fn fill(&self, old: Instruction) -> Vec<Instruction> {
+        let place = Instruction::ldloca(self.place);
+        let mut code = vec![place.clone(), old];
+        code.extend([Instruction::conv_u(), Instruction::stind_i()]);
+        code.extend(self.new_place());
+        code.push(Instruction::ldloca(self.new));
+        code.extend([Instruction::conv_u(), Instruction::stind_i(), place]);
+        code
+    }
+
+    /// Returns what replaces the old value with what `made` puts on the stack, if the hook has set one.
+    fn take(&self, made: Vec<Instruction>, store: Instruction) -> Vec<Instruction> {
+        let mut code = self.new_place().to_vec();
+        code.push(Instruction::ldind_i());
+        code.push(skip(Opcode::BRTRUE, made.len() + 1));
+        code.extend(made);
+        code.push(store);
+        code
+    }
+
+    /// Returns what puts the place for the address of the second variable on the stack.
+    fn new_place(&self) -> [Instruction; 3] {
+        [
+            Instruction::ldloca(self.place),
+            Instruction::ldc_i4(size_of::<usize>() as i32),
+            Instruction::add(),
+        ]
+    }
 }
 
 /// Checks that strings look as [`Str`](crate::Str) expects, because the runtime has no such promise.

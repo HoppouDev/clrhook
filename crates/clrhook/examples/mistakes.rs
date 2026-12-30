@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::ops::ControlFlow;
 
-use clrhook::{Flow, Object, Str, class, hooks, new, value};
+use clrhook::{Flow, Object, Slot, Str, class, hooks, new, value};
 
 value! {
     struct Vector3 = "System.Numerics.Vector3" {
@@ -309,5 +309,9 @@ hooks! {
     after async "MyApp.Methods:Visit" => fn wrong_new_value(_value: Object) -> ControlFlow<i32> {
         ControlFlow::Break(1)
     }
+    "MyApp.News:Greet" => fn wrong_old(_player: Object, _name: Slot<Object, i32>) {}
+    "MyApp.News:Greet" => fn wrong_new(_player: Slot<Object, NewRock>, _name: Str) {}
+    "MyApp.News:Greet" => fn no_new(_player: Slot<Object, NoConstructor>, _name: Str) {}
+    after "MyApp.News:Greet" => fn late_slot(_greeting: Str, _player: Object, _name: Slot<Str, String>) {}
     "MyApp.Methods:Loop" => fn no_mistake(_count: i32) {}
 }

@@ -61,6 +61,7 @@ The function takes all of the method's parameters, after the object itself if th
 In an array or behind a reference, a `bool` is a `u8`, and objects are always an `Option`, as in `&[Option<Str>]`.
 
 A `&mut T` is the method's own argument, so the method and all later hooks get what the hook writes there.
+An argument that is an object can be replaced through a `Slot`, as shown further down.
 
 `class!` declares a class with the fields that you want to read, and `value!` a struct with all of its fields:
 
@@ -282,6 +283,22 @@ hooks! {
 }
 ```
 
+To replace an argument with anything that a `ControlFlow` can have, a hook takes it as a `Slot`, with the usual type first and the new one second:
+
+```rust
+use clrhook::{Object, Slot, Str, hooks};
+
+hooks! {
+    "MyApp.Player:Rename" => fn on_rename(_player: Object, name: Slot<Str, String>) {
+        let new = format!("the great {}", name.get());
+        name.set(new);
+    }
+}
+```
+
+The method and all later hooks get the new value, and the argument stays as it is if the hook doesn't call `set`.
+An `after` hook can take the result as a `Slot`, which unlike a `Break` lets the later hooks run.
+
 An `after` hook can't change the arguments, and it doesn't run when the method ends with an exception.
 
 An `async` method returns its task as soon as it has to wait, so its `after` hooks run before the work is done.
@@ -329,8 +346,7 @@ You can then attach the corrected library.
 - Fields can only be read, and only if they aren't static and their class isn't generic.
 - Structs with objects in them can only be changed as an argument or result, and not behind a `ref`.
   The method also needs access to the classes of these objects, so none of them can be private to another class.
-- Hooks can make new objects only as a result or in one, and not for an argument.
-  They need a constructor that the method has access to, and can't be delegates or arrays with objects in them.
+- New objects need a constructor that the method has access to, and can't be delegates or arrays with objects in them.
 - `after async` needs a method that is `async` itself and has a value in its task, and not one that passes on the task of another.
 - `after` without `async` isn't possible for the runtime-async methods of .NET 11 and for methods with tail calls, which F# makes.
   Skipping isn't possible for runtime-async methods either.

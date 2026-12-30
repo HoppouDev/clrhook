@@ -17,12 +17,14 @@ mod metadata;
 mod object;
 mod report;
 mod runtime;
+mod slot;
 mod task;
 mod types;
 
 pub use hook::Flow;
 pub use make::Made;
 pub use object::{Object, Reference, Str};
+pub use slot::Slot;
 pub use types::{Changeable, Element, Type, Value};
 
 /// What the macros expand to, which is not for direct use.

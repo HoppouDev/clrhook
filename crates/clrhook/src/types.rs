@@ -7,6 +7,7 @@ use std::ptr::NonNull;
 use clr_profiler_sys::CorElementType;
 
 use crate::layout::Layouts;
+use crate::make::Kind;
 use crate::metadata::CsType;
 
 /// The type of an address in the signature of a call, which .NET knows as `ref byte`.
@@ -63,6 +64,9 @@ pub unsafe trait Type {
     /// The type of `Raw` in the signature of the call, unless the method hands over a struct or a `ref`.
     #[doc(hidden)]
     const RAW: &'static [u8];
+    /// How the method makes what a [`Slot`](crate::Slot) gets, unless it is something else.
+    #[doc(hidden)]
+    const SLOT: Option<Kind> = None;
 
     /// Returns whether it can stand for the type of a parameter or field.
     #[doc(hidden)]
@@ -144,7 +148,7 @@ pub unsafe trait Value: Element + Copy + 'static {}
 /// Only the macros of this crate may implement it, because .NET code relies on every item.
 #[diagnostic::on_unimplemented(
     message = "a hook can't change a `{Self}`",
-    note = "it can change numbers, `bool` and types from `value!`, and replace an object or a string by returning a `ControlFlow`"
+    note = "it can change numbers, `bool` and types from `value!`, and replace an object or a string with a `Slot`"
 )]
 pub unsafe trait Changeable: Element + Copy {}
 

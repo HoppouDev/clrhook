@@ -66,6 +66,10 @@ static class Program
             case "inherited fields":
                 new Numbers().Show();
                 break;
+            case "copied classes":
+                Console.SetOut(Console.Out);
+                Console.WriteLine("set");
+                break;
             case "classes":
                 Boss gus = new("Gus");
                 Rock rock = new();

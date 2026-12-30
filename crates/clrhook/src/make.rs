@@ -38,7 +38,7 @@ const NEXT: &[u8] = &[
     CorElementType::ELEMENT_TYPE_I.0 as u8,
 ];
 /// The struct that holds several values for a constructor, each pair in one of them.
-const PAIR: &str = "System.ValueTuple`2";
+const PAIR: &str = "System.Private.CoreLib!System.ValueTuple`2";
 
 /// How the method makes a C# value.
 #[derive(Clone, Copy, Debug)]
@@ -798,11 +798,11 @@ impl Kind {
                 code.push(Instruction::castclass(class(cs_type)?));
             }
             Self::Text(fill) => {
-                let string = program.find("System.String")?;
+                let string = program.find("System.Private.CoreLib!System.String")?;
                 let methods = string.methods(".ctor")?.into_iter();
                 let mut fitting = methods.filter(|one| one.parameters[1..] == REPEATED);
                 let constructor = fitting.next().ok_or(metadata::Error::Classes)?;
-                let string = program.find_argument("System.String")?;
+                let string = program.find_argument("System.Private.CoreLib!System.String")?;
                 let constructor = constructor.token_for(string.cs_type(program), user, program)?;
                 code.push(Instruction::ldc_i4(0));
                 code.extend(len());

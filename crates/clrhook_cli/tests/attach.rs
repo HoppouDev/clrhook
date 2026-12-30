@@ -243,6 +243,11 @@ fn reads_fields_of_generic_base_classes() {
 }
 
 #[test]
+fn tells_classes_with_the_same_name_apart_by_their_assembly() {
+    check("copied classes", &["hook: a new output", "set"]);
+}
+
+#[test]
 fn checks_the_class_of_every_object() {
     let skipped = "clrhook: skipped the hook of MyApp.Methods:Meet, because `_rock` is null or of another class";
     check(

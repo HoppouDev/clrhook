@@ -92,7 +92,7 @@ impl Delegate {
         let end = if result.keyword() == Some("void") {
             vec![Instruction::ret()]
         } else {
-            let exception = "System.InvalidOperationException";
+            let exception = "System.Private.CoreLib!System.InvalidOperationException";
             let mut constructors = program.find(exception)?.methods(".ctor")?.into_iter();
             let constructor = constructors.find(|one| one.parameters.len() == 1);
             let constructor = constructor.ok_or(metadata::Error::Classes)?;

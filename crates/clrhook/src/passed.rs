@@ -11,9 +11,13 @@ use crate::install::{Locals, call, result_type};
 use crate::make::MakeError;
 use crate::metadata::{Argument, CsType, Error, Method, Program};
 
-const TASK: &str = "System.Threading.Tasks.Task";
-const TASK_WITH_VALUE: &str = "System.Threading.Tasks.Task`1";
-const VALUE_TASK: &str = "System.Threading.Tasks.ValueTask`1";
+const TASK: &str = "System.Private.CoreLib!System.Threading.Tasks.Task";
+const TASK_WITH_VALUE: &str = "System.Private.CoreLib!System.Threading.Tasks.Task`1";
+const VALUE_TASK: &str = "System.Private.CoreLib!System.Threading.Tasks.ValueTask`1";
+const FUNCTION: &str = "System.Private.CoreLib!System.Func`2";
+const CANCELLATION: &str = "System.Private.CoreLib!System.Threading.CancellationToken";
+const SCHEDULER: &str = "System.Private.CoreLib!System.Threading.Tasks.TaskScheduler";
+const EXTENSIONS: &str = "System.Private.CoreLib!System.Threading.Tasks.TaskExtensions";
 /// `TaskContinuationOptions.ExecuteSynchronously`, with which a task that has its value already stays like that.
 const EXECUTE_SYNCHRONOUSLY: i32 = 0x80000;
 
@@ -105,10 +109,10 @@ pub(crate) fn wrap(
     ]);
     let finish = add(2, &task_type, &task_type, &body(code)?)?;
 
-    let continuation = program.generic("System.Func`2", vec![task.clone(), task.clone()])?;
-    let cancellation = program.find_argument("System.Threading.CancellationToken")?;
-    let scheduler = program.find_argument("System.Threading.Tasks.TaskScheduler")?;
-    let extensions = program.find_argument("System.Threading.Tasks.TaskExtensions")?;
+    let continuation = program.generic(FUNCTION, vec![task.clone(), task.clone()])?;
+    let cancellation = program.find_argument(CANCELLATION)?;
+    let scheduler = program.find_argument(SCHEDULER)?;
+    let extensions = program.find_argument(EXTENSIONS)?;
     let follow = [
         Instruction::ldnull(),
         Instruction::ldftn(finish),

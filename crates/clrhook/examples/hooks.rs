@@ -16,6 +16,10 @@ class! {
     }
 }
 
+class! {
+    struct Writer = "System.Private.CoreLib!System.IO.TextWriter" {}
+}
+
 value! {
     struct Vector3 = "System.Numerics.Vector3" {
         x = "X": f32,
@@ -430,6 +434,10 @@ hooks! {
     "MyApp.Numbers:Print" => fn on_print(numbers: Numbers) {
         let (first, others, label) = (numbers.first(), numbers.others(), numbers.label());
         println!("hook: {first} {others:?} {label:?}");
+    }
+
+    "System.Console:SetOut" => fn on_set_out(_writer: Writer) {
+        println!("hook: a new output");
     }
 
     "MyApp.Methods:Hits" => fn on_hits(hit: Hit, other: Hit, union: Union) {

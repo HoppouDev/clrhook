@@ -25,6 +25,12 @@ const MAX_NAME: usize = 1024;
 const TYPE_DEF: u8 = 0x02;
 const TYPE_REF: u8 = 0x01;
 const TYPE_SPEC: u8 = 0x1b;
+/// The kind of tokens for the assemblies that a module refers to.
+const ASSEMBLY_REF: u8 = 0x23;
+/// The assembly with the classes that the runtime itself needs.
+const CORE_LIBRARY: &str = "System.Private.CoreLib";
+/// The most assemblies that can refer to one another for a class, which only ends a circle of them.
+const MAX_FORWARDS: usize = 8;
 /// The kind of tokens for methods of other modules and of generic classes with their types.
 const MEMBER_REF: u8 = 0x0a;
 /// The flag of the methods that .NET 11 calls runtime-async.
@@ -225,7 +231,7 @@ impl Program {
             return Ok(*token);
         }
         let base = self
-            .find("System.Object")?
+            .find_core("System.Object")?
             .token_for(module.global(), self)?;
         // C# can't have such a name, so no other class does.
         let name = to_utf16(&format!("<clrhook>{}", added.len()));
@@ -287,6 +293,11 @@ impl Program {
         }
     }
 
+    /// Finds a class of the runtime, whatever other assemblies call theirs.
+    pub(crate) fn find_core(&self, name: &str) -> Result<Class<'_>, ClassError> {
+        self.find(&format!("{CORE_LIBRARY}!{name}"))
+    }
+
     /// Finds the same class together with its types, as in ``System.ValueTuple`2<int, MyApp.Color[]>``.
     pub(crate) fn find_instance(&self, name: &str) -> Result<Instance<'_>, ClassError> {
         let (class, arguments) = split_arguments(name);
@@ -308,7 +319,7 @@ impl Program {
         }
         if let Some((element, _, class)) = KEYWORDS.iter().find(|(_, one, _)| *one == name) {
             return Ok(Argument {
-                module: self.find(class)?.module,
+                module: self.find_core(class)?.module,
                 signature: TypeSignature::Primitive(*element),
                 types: Vec::new(),
             });
@@ -365,7 +376,7 @@ impl Program {
             .collect()
     }
 
-    /// Finds the class behind a token, unless several assemblies have one with this name.
+    /// Finds the class behind a token, unless the program has loaded its assembly several times.
     fn resolve<'a>(&'a self, module: &'a Module, token: Token) -> Option<Class<'a>> {
         if token.is_nil() {
             return None;
@@ -376,8 +387,33 @@ impl Program {
                 token: token.as_raw(),
             }),
             TYPE_SPEC => self.resolve(module, module.generic_class(token)?),
-            _ => self.find(&module.class_name(token).ok()?).ok(),
+            _ => {
+                let name = module.class_name(token).ok()?;
+                match module.assembly_of(token)? {
+                    Some(assembly) => self.find_in(assembly, &name),
+                    None => module.find(&name),
+                }
+            }
         }
+    }
+
+    /// Finds a class in an assembly, or in the one to which that says it has moved.
+    fn find_in(&self, mut assembly: String, name: &str) -> Option<Class<'_>> {
+        for _ in 0..MAX_FORWARDS {
+            let mut modules = self.modules.iter().filter(|one| one.assembly == assembly);
+            let Some(module) = modules.next() else {
+                // Many assemblies only say that their classes have moved there, which the program needs no more.
+                return self.find_core(name).ok();
+            };
+            if modules.next().is_some() {
+                return None;
+            }
+            if let Some(class) = module.find(name) {
+                return Some(class);
+            }
+            assembly = module.forward(name)?;
+        }
+        None
     }
 
     /// Returns the base class with its types, unless there is none or it can't be found.
@@ -413,7 +449,7 @@ impl Program {
 
     /// Returns where a struct from the runtime has a field.
     pub(crate) fn place(&self, class: ClassID, name: &str) -> Result<usize, Error> {
-        let module = self.find("System.Object")?.module;
+        let module = self.find_core("System.Object")?.module;
         for field in offsets(&self.runtime, class)?.1 {
             let field = module.field(&field)?;
             if field.name == name {
@@ -614,6 +650,82 @@ impl Module {
             return Ok(name);
         }
         Ok(format!("{}+{name}", self.class_name(outer)?))
+    }
+
+    /// Returns the name of the assembly that a class of another module is from, or `None` for one of this module.
+    #[expect(
+        clippy::option_option,
+        reason = "metadata that can't be read is no answer"
+    )]
+    fn assembly_of(&self, mut token: Token) -> Option<Option<String>> {
+        while token.table() == TYPE_REF {
+            let mut outer = 0;
+            // SAFETY: There is room for the outer class or assembly, and the call may leave out the rest.
+            let result = unsafe {
+                self.import.GetTypeRefProps(
+                    token.as_raw(),
+                    &mut outer,
+                    ptr::null_mut(),
+                    0,
+                    ptr::null_mut(),
+                )
+            };
+            check("GetTypeRefProps", result).ok()?;
+            token = Token::from_raw(outer);
+        }
+        if token.table() != ASSEMBLY_REF {
+            return Some(None);
+        }
+        self.assembly_name(token).map(Some)
+    }
+
+    /// Returns the name of an assembly that the module refers to.
+    fn assembly_name(&self, token: Token) -> Option<String> {
+        let import: IMetaDataAssemblyImport = query("QueryInterface", &self.import).ok()?;
+        let name = read_name("GetAssemblyRefProps", |name, len| {
+            // SAFETY: The buffer has this length, and the call may leave out the rest.
+            unsafe {
+                import.GetAssemblyRefProps(
+                    token.as_raw(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    name,
+                    len,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            }
+        });
+        name.ok()
+    }
+
+    /// Returns the name of the assembly to which a class has moved, together with those inside of it.
+    fn forward(&self, name: &str) -> Option<String> {
+        let import: IMetaDataAssemblyImport = query("QueryInterface", &self.import).ok()?;
+        let name = to_utf16(name.split('+').next()?);
+        let (mut class, mut target) = (0, 0);
+        // SAFETY: The name ends with a null, and there is room for the class.
+        let result = unsafe { import.FindExportedTypeByName(name.as_ptr(), 0, &mut class) };
+        check("FindExportedTypeByName", result).ok()?;
+        // SAFETY: There is room for the assembly, and the call may leave out the rest.
+        let result = unsafe {
+            import.GetExportedTypeProps(
+                class,
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                &mut target,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        check("GetExportedTypeProps", result).ok()?;
+        let target = Token::from_raw(target);
+        let is_moved = target.table() == ASSEMBLY_REF;
+        is_moved.then(|| self.assembly_name(target))?
     }
 
     /// Returns the class behind a token for a generic one with its types.
@@ -1412,10 +1524,12 @@ impl<'a> CsType<'a> {
                     .iter()
                     .find(|(_, one, _)| Some(*one) == self.keyword());
                 let (.., name) = named.ok_or_else(|| Error::Unknown(self.describe()))?;
-                Ok(program.find(name)?.load(&program.runtime, &[])?)
+                Ok(program.find_core(name)?.load(&program.runtime, &[])?)
             }
             // The runtime can't look up arrays, but in memory a struct is the same for all objects.
-            _ => Ok(program.find("System.Object")?.load(&program.runtime, &[])?),
+            _ => Ok(program
+                .find_core("System.Object")?
+                .load(&program.runtime, &[])?),
         }
     }
 

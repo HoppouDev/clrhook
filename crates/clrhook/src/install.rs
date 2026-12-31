@@ -388,7 +388,7 @@ fn find_method<'a>(hook: &'static Hook, program: &'a Program) -> Result<Target<'
     if method.is_runtime_async && hook.after {
         return Err(HookError::RuntimeAsync("`after`"));
     }
-    if method.is_runtime_async && hook.skip.is_some() {
+    if method.is_runtime_async && hook.skip.is_some_and(|skip| !skip.goes_on()) {
         return Err(HookError::RuntimeAsync("skipping"));
     }
     // Everything that can be wrong with what the hook makes comes to light here.
@@ -531,7 +531,7 @@ pub(crate) fn call(
         loads.push(Instruction::ldc_i4(0));
         Vec::new()
     } else {
-        if method.allows_ref_struct(made)? {
+        if !matches!(kind, Kind::Then(_)) && method.allows_ref_struct(made)? {
             return Err(MakeError::RefStruct);
         }
         let variable = locals.add(kind.variable(made, method.class, program)?.signature);
@@ -552,6 +552,7 @@ pub(crate) fn call(
         loads,
         checks,
         skip: hook.skip.map(|_| made),
+        goes_on: hook.skip.is_some_and(|skip| skip.goes_on()),
     })
 }
 

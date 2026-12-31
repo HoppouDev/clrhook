@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::ops::ControlFlow;
 
-use clrhook::{Flow, Generic as Any, Object, Slot, Str, class, delegate, hooks, new, value};
+use clrhook::{Flow, Generic as Any, Object, Slot, Str, call, class, delegate, hooks, new, value};
 
 value! {
     struct Vector3 = "System.Numerics.Vector3" {
@@ -199,6 +199,40 @@ new! {
     struct NewRock = "MyApp.Rock" {}
 }
 
+call! {
+    struct NoColon = "MyApp.Rock" {}
+}
+
+call! {
+    struct NoSuchMethod = "MyApp.Player:Jump" {}
+}
+
+call! {
+    struct WrongCall<'call> = "MyApp.Player:Rename" {
+        player: Option<Object<'call>>,
+        name: i32,
+    }
+}
+
+call! {
+    struct WrongResult<'call> = "MyApp.Team:Find" -> "MyApp.Load" {
+        team: Option<Object<'call>>,
+        name: String,
+    }
+}
+
+call! {
+    struct NoCallTypes<'call> = "MyApp.Team:First" {
+        team: Option<Object<'call>>,
+    }
+}
+
+call! {
+    struct HiddenCall<'call> = "MyApp.Team:Hide" {
+        team: Option<Object<'call>>,
+    }
+}
+
 delegate! {
     struct WrongDelegate = "System.Func`2<int, int>" => fn(number: f32) -> i32 {
         number as i32
@@ -356,6 +390,24 @@ hooks! {
     after "MyApp.Methods:Last" => fn changed_result(_last: &Cell<i32>, _other: &i32, _numbers: Object) {}
     "MyApp.Delegates:Changing" => fn changed_in_delegate() -> ControlFlow<WrongChange> {
         ControlFlow::Break(WrongChange)
+    }
+    "MyApp.Calls:Rest" => fn no_colon_in_call(_number: i32) -> Option<NoColon> {
+        None
+    }
+    "MyApp.Calls:Rest" => fn no_method_to_call(_number: i32) -> Option<NoSuchMethod> {
+        None
+    }
+    "MyApp.Calls:Tick" => fn wrong_call(_team: Object, _number: i32) -> Option<WrongCall> {
+        None
+    }
+    "MyApp.Calls:Leader" => fn wrong_call_result(_team: Object) -> Option<WrongResult> {
+        None
+    }
+    "MyApp.Calls:Tick" => fn no_call_types(_team: Object, _number: i32) -> Option<NoCallTypes> {
+        None
+    }
+    "MyApp.Calls:Tick" => fn hidden_call(_team: Object, _number: i32) -> Option<HiddenCall> {
+        None
     }
     "MyApp.Methods:Loop" => fn no_mistake(_count: i32) {}
 }

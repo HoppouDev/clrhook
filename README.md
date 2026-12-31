@@ -341,6 +341,39 @@ hooks! {
 }
 ```
 
+With `call!`, a hook makes the program call another method, whose parameters it declares in the same order but with any names.
+The object comes first, unless the method is static:
+
+```rust
+use clrhook::{Object, call, hooks};
+
+call! {
+    struct FindPlayer<'call> = "MyApp.World:Find" -> "MyApp.Player" {
+        world: Option<Object<'call>>,
+        name: String,
+    }
+}
+
+call! {
+    struct SetHealth<'call> = "MyApp.Player:set_Health" {
+        player: FindPlayer<'call>,
+        health: i32,
+    }
+}
+
+hooks! {
+    "MyApp.World:Tick" => fn on_tick(world: Object) -> Option<SetHealth> {
+        let player = FindPlayer { world: Some(world), name: "Ann".to_owned() };
+        Some(SetHealth { player, health: 100 })
+    }
+}
+```
+
+The call runs after the hook and before the method goes on, and `None` leaves it out.
+Nothing happens if its object is null, as when there is no player with that name.
+A call with the type of its result behind an arrow can also be an input of another call or of `new!`, or replace an argument or result.
+Whatever it throws goes to the caller of the hooked method, as with a constructor.
+
 An `after` hook can't change the arguments, and it doesn't run when the method ends with an exception.
 
 An `async` method returns its task as soon as it has to wait, so its `after` hooks run before the work is done.
@@ -391,7 +424,8 @@ If the runtime refuses to change a method after that, the command prints a warni
 - Fields can only be read, and only if they aren't static and their class isn't generic.
 - Structs with objects in them can only be changed as an argument or result, and not behind a `ref`.
   The method also needs access to the classes of these objects, so none of them can be private to another class.
-- New objects need a constructor that the method has access to.
+- New objects need a constructor that the method has access to, and calls a method.
+- `call!` can't use methods of structs or those with type parameters of their own, and finds a method only in the class that declares it.
 - All delegates of a `delegate!` type share one function, which can't have a state of its own apart from a `static`.
 - `after async` needs a task with a value.
   If the method only passes it on, the type of the value can't contain a `T`, and callers get another task than the one that was passed on.

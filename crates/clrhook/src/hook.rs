@@ -97,6 +97,11 @@ impl Parameter {
 }
 
 impl Skip {
+    /// Returns whether the method goes on in any case, because the hook only wants a call.
+    pub(crate) fn goes_on(&self) -> bool {
+        matches!(self.kind, Kind::Then(_))
+    }
+
     /// Describes the return type `T`, which the library writes as `name`, unless it always runs the method.
     #[must_use]
     pub const fn new<T: Outcome>(name: &'static str) -> Option<Self> {
@@ -126,7 +131,8 @@ pub enum Flow {
 #[diagnostic::on_unimplemented(
     message = "a hook can't return `{Self}`",
     note = "it returns nothing, or a `Flow` to decide whether the method runs",
-    note = "for a method with a result, it returns a `ControlFlow` with that, as in `ControlFlow<i32>`"
+    note = "for a method with a result, it returns a `ControlFlow` with that, as in `ControlFlow<i32>`",
+    note = "to call another method, it returns an `Option` of a type from `call!`"
 )]
 pub trait Outcome {
     /// What it has for the caller of the method.

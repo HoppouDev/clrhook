@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use clrhook::{Flow, Generic, Object, Slot, Str, class, delegate, hooks, new, value};
+use clrhook::{Flow, Generic, Object, Slot, Str, call, class, delegate, hooks, new, value};
 
 class! {
     struct Numbers = "MyApp.Numbers" {
@@ -284,6 +284,56 @@ new! {
 
 new! {
     struct Nothing = "System.Object" {}
+}
+
+call! {
+    struct FindPlayer<'call> = "MyApp.Team:Find" -> "MyApp.Player" {
+        team: Option<Object<'call>>,
+        name: String,
+    }
+}
+
+call! {
+    struct Rename<'call> = "MyApp.Player:Rename" {
+        player: FindPlayer<'call>,
+        name: String,
+    }
+}
+
+call! {
+    struct Move<'call> = "MyApp.Entity:Move" {
+        entity: FindPlayer<'call>,
+        distance: i32,
+    }
+}
+
+call! {
+    struct Add<'call> = "MyApp.Team:Add" {
+        team: Option<Object<'call>>,
+        player: NewPlayer,
+        place: Position,
+        scores: Vec<i32>,
+    }
+}
+
+call! {
+    struct Fail<'call> = "MyApp.Team:Fail" {
+        team: Option<Object<'call>>,
+        text: String,
+    }
+}
+
+call! {
+    struct ResetStats = "MyApp!MyApp.Player+Stats:Reset" {
+        level: i32,
+    }
+}
+
+call! {
+    struct SetText<'call> = "MyApp.Note`1<string>:set_Text" {
+        note: Option<Object<'call>>,
+        text: String,
+    }
 }
 
 new! {
@@ -1252,6 +1302,48 @@ hooks! {
         static ORDERS: AtomicU32 = AtomicU32::new(0);
         let label = "late".repeat(1 - ORDERS.fetch_add(1, Ordering::Relaxed) as usize);
         ControlFlow::Break(NewLabel { label })
+    }
+
+    "MyApp.Calls:Tick" => fn on_tick_rename(team: Object, number: i32) -> Option<Rename> {
+        let name = match number {
+            1 => "Ann",
+            // Nobody has this name.
+            2 => "Cat",
+            _ => return None,
+        };
+        let player = FindPlayer { team: Some(team), name: name.to_owned() };
+        Some(Rename { player, name: "Zoe".to_owned() })
+    }
+
+    "MyApp.Calls:Tick" => fn on_tick_move(team: Object, number: i32) -> Option<Move> {
+        let entity = FindPlayer { team: Some(team), name: "Bob".to_owned() };
+        (number == 3).then_some(Move { entity, distance: 7 })
+    }
+
+    "MyApp.Calls:Tick" => fn on_tick_fail(team: Object, number: i32) -> Option<Fail> {
+        (number == 5).then(|| Fail { team: Some(team), text: "too bad".to_owned() })
+    }
+
+    after "MyApp.Calls:Tick" => fn after_tick(result: &mut i32, team: Object, number: i32) -> Option<Add> {
+        *result += 1;
+        (number == 4).then(|| Add {
+            team: Some(team),
+            player: NewPlayer { name: "Dan".to_owned() },
+            place: Position { layer: 1, x: 2.5, y: 3 },
+            scores: vec![4, 5],
+        })
+    }
+
+    "MyApp.Calls:Rest" => fn on_rest(number: i32) -> Option<ResetStats> {
+        Some(ResetStats { level: number + 1 })
+    }
+
+    "MyApp.Calls:Leader" => fn on_leader(team: Object) -> ControlFlow<FindPlayer> {
+        ControlFlow::Break(FindPlayer { team: Some(team), name: "Bob".to_owned() })
+    }
+
+    "MyApp.Calls:Read" => fn on_read(note: Object, number: i32) -> Option<SetText> {
+        Some(SetText { note: Some(note), text: format!("note {number}") })
     }
 
     after "MyApp.Methods:Inner" => fn after_inner(name: Str, number: i32) {

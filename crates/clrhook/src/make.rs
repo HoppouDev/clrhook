@@ -63,8 +63,10 @@ pub enum Kind {
     Generic(&'static Boxing),
     /// The method makes a delegate that calls a function.
     Delegate(&'static Delegate),
-    /// The method calls a constructor.
+    /// The method calls a constructor, or another method that returns the value.
     New(&'static Constructor),
+    /// It is no value, because the method only calls another one and then goes on.
+    Then(&'static Constructor),
 }
 
 /// A function that fills an object with what a [`Buffer`] at an address has, and frees that.
@@ -98,12 +100,14 @@ pub struct Boxing {
     pub(crate) class: &'static str,
 }
 
-/// A class with one of its constructors or a struct, as `new!` declares it.
+/// A class with one of its constructors or a struct, as `new!` declares it, or a method from `call!`.
 #[derive(Debug)]
 pub struct Constructor {
-    /// The full name in C#.
+    /// The full name of the class in C#, which has a colon and the name of the method behind it for `call!`.
     pub class: &'static str,
-    /// What the constructor takes, or all fields of the struct.
+    /// The type that a method returns, if `call!` names one.
+    pub result: Option<&'static str>,
+    /// What the constructor or method takes, or all fields of the struct.
     pub inputs: &'static [Input],
     /// Returns where the local variable has each input, which a constant can't refer to.
     pub places: fn() -> &'static [AtomicUsize],
@@ -124,6 +128,7 @@ pub struct Input {
 
 /// What a [`Constructor`] has turned out to be in the program.
 struct Found<'a> {
+    /// The class, which for a method is the one that has it.
     made: Argument<'a>,
     source: Source<'a>,
 }
@@ -131,6 +136,8 @@ struct Found<'a> {
 /// Where the inputs of a [`Constructor`] go.
 enum Source<'a> {
     Constructor(Method<'a>),
+    /// The method to call, which takes its object first unless it is static.
+    Method(Method<'a>),
     /// The fields of a struct, in the order of the inputs.
     Fields(Vec<Field<'a>>),
 }
@@ -150,6 +157,18 @@ pub(crate) enum MakeError {
     NoConstructor(&'static str, String, String),
     #[error("several constructors of {0} fit: ({1})")]
     Several(&'static str, String),
+    #[error("there is no colon between the class and the method in {0}")]
+    Colon(&'static str),
+    #[error("the class has no method of its own for {0}")]
+    NoMethod(&'static str),
+    #[error("the call takes ({1}), but {0} takes ({2})")]
+    Takes(&'static str, String, String),
+    #[error("the call fits several overloads of {0}: ({1})")]
+    Overloads(&'static str, String),
+    #[error("{0} returns {1}, not {2}")]
+    Result(&'static str, String, &'static str),
+    #[error("{0} has type parameters of its own, so `call!` can't use it")]
+    Open(&'static str),
     #[error("{class} has no field {field}, but all of these have to be declared: {all}")]
     NoField {
         class: &'static str,
@@ -183,6 +202,8 @@ pub(crate) enum MakeError {
     RefStruct,
     #[error("the method has no access to the constructor of {0}")]
     Hidden(&'static str),
+    #[error("the hooked method has no access to {0}")]
+    HiddenMethod(&'static str),
     #[error(transparent)]
     Call(#[from] CallError),
     #[error(transparent)]
@@ -243,6 +264,18 @@ pub unsafe trait Made: Sized {
     #[doc(hidden)]
     unsafe fn write(self, place: *mut ());
 }
+
+/// A type from `call!`, whose call can also run on its own.
+///
+/// # Safety
+///
+/// Only the macros of this crate may implement it, because its kind has to be a method.
+#[diagnostic::on_unimplemented(
+    message = "a hook can't return an `Option` of `{Self}`",
+    note = "it can return an `Option` of a type from `call!`, whose method then runs after the hook",
+    note = "to replace the result of the method, return a `ControlFlow`"
+)]
+pub unsafe trait Called: Made {}
 
 /// Elements for a new array or string.
 #[repr(C)]
@@ -487,6 +520,32 @@ impl<T: Made> Outcome for ControlFlow<T> {
     }
 }
 
+impl<T: Called> Outcome for Option<T> {
+    const KIND: Kind = match T::KIND {
+        Kind::New(call) => Kind::Then(call),
+        _ => panic!("a type from `call!` should have a method"),
+    };
+
+    fn matches(_result: CsType<'_>) -> bool {
+        // The method goes on afterwards, whatever it returns.
+        true
+    }
+
+    fn prepare(layouts: &mut Layouts<'_>) {
+        T::prepare(layouts);
+    }
+
+    unsafe fn flow(self, place: *mut ()) -> Flow {
+        let Some(call) = self else {
+            return Flow::Run;
+        };
+        // SAFETY: The caller guarantees the place.
+        unsafe { call.write(place) };
+        // For this kind, it only says that there is a call.
+        Flow::Skip
+    }
+}
+
 impl Input {
     /// Describes a parameter or field of type `T`, which the library writes as `name`.
     #[must_use]
@@ -504,6 +563,9 @@ impl Input {
 impl Constructor {
     /// Finds the class with its types, and where all inputs go.
     fn find<'a>(&self, program: &'a Program) -> Result<Found<'a>, MakeError> {
+        if self.class.contains(':') {
+            return self.find_method(program);
+        }
         let class = program.find_instance(self.class)?.class;
         let made = program.find_argument(self.class)?;
         let source = if class.is_struct()? {
@@ -514,6 +576,51 @@ impl Constructor {
             return Err(MakeError::NoObjects(self.class));
         };
         Ok(Found { made, source })
+    }
+
+    /// Finds the one overload of a method that takes the inputs.
+    fn find_method<'a>(&self, program: &'a Program) -> Result<Found<'a>, MakeError> {
+        let names = self.class.rsplit_once(':');
+        let (class, name) = names.ok_or(MakeError::Colon(self.class))?;
+        let made = program.find_argument(class)?;
+        let mut methods = program.find_instance(class)?.class.methods(name)?;
+        if methods.is_empty() {
+            return Err(MakeError::NoMethod(self.class));
+        }
+        let all = describe(&methods, 0, &made, program);
+        methods.retain(|method| self.fits(&parameters(program, &made, method, 0)));
+        let several = describe(&methods, 0, &made, program);
+        let method = methods
+            .pop()
+            .ok_or_else(|| MakeError::Takes(self.class, self.names(), all))?;
+        if !methods.is_empty() {
+            return Err(MakeError::Overloads(self.class, several));
+        }
+        if method.has_own_types()? {
+            return Err(MakeError::Open(self.class));
+        }
+        if let Some(expected) = self.result {
+            let result = made.parameter(program, &method.result).describe();
+            if result != expected {
+                return Err(MakeError::Result(self.class, result, expected));
+            }
+        }
+        Ok(Found {
+            made,
+            source: Source::Method(method),
+        })
+    }
+
+    /// Returns whether the inputs are what a method takes.
+    fn fits(&self, types: &[CsType<'_>]) -> bool {
+        let mut pairs = self.inputs.iter().zip(types);
+        types.len() == self.inputs.len() && pairs.all(|(input, one)| (input.matches)(*one))
+    }
+
+    /// Returns the types of the inputs as the library writes them.
+    fn names(&self) -> String {
+        let names: Vec<_> = self.inputs.iter().map(|input| input.name).collect();
+        names.join(", ")
     }
 
     /// Finds the fields of a struct, all of which need a value.
@@ -552,27 +659,14 @@ impl Constructor {
         made: &Argument<'a>,
         program: &'a Program,
     ) -> Result<Method<'a>, MakeError> {
-        let describe = |methods: &[Method<'_>]| {
-            let describe = |method| {
-                let types = types(program, made, method);
-                let names: Vec<_> = types.iter().map(|one| one.describe()).collect();
-                names.join(", ")
-            };
-            let names: Vec<_> = methods.iter().map(describe).collect();
-            names.join(") or (")
-        };
         let mut methods = class.methods(".ctor")?;
-        let all = describe(&methods);
-        methods.retain(|method| {
-            let types = types(program, made, method);
-            let mut pairs = self.inputs.iter().zip(&types);
-            types.len() == self.inputs.len() && pairs.all(|(input, one)| (input.matches)(*one))
-        });
-        let several = describe(&methods);
-        let method = methods.pop().ok_or_else(|| {
-            let names: Vec<_> = self.inputs.iter().map(|input| input.name).collect();
-            MakeError::NoConstructor(self.class, names.join(", "), all)
-        })?;
+        // The new object comes first, which nobody hands over.
+        let all = describe(&methods, 1, made, program);
+        methods.retain(|method| self.fits(&parameters(program, made, method, 1)));
+        let several = describe(&methods, 1, made, program);
+        let method = methods
+            .pop()
+            .ok_or_else(|| MakeError::NoConstructor(self.class, self.names(), all))?;
         if !methods.is_empty() {
             return Err(MakeError::Several(self.class, several));
         }
@@ -652,6 +746,15 @@ impl Constructor {
                 }
                 code.push(Instruction::newobj(method.token_for(made, user, program)?));
             }
+            Source::Method(method) => {
+                if !method.is_visible_to(user) {
+                    return Err(MakeError::HiddenMethod(self.class));
+                }
+                for ((input, one), place) in inputs {
+                    code.extend(input.kind.make(&at(place), one, user, program)?);
+                }
+                code.push(call(method, made, user, program)?);
+            }
             Source::Fields(fields) => {
                 for (((input, one), place), field) in inputs.zip(fields) {
                     code.extend(at(room.made + field.offset));
@@ -668,13 +771,73 @@ impl Constructor {
         }
         Ok(code)
     }
+
+    /// Returns what calls the method and drops its result, unless the object for it is null.
+    fn run(
+        &self,
+        address: &[Instruction],
+        user: Class<'_>,
+        program: &Program,
+    ) -> Result<Vec<Instruction>, MakeError> {
+        let found = self.find(program)?;
+        let Source::Method(method) = &found.source else {
+            return Err(MakeError::Colon(self.class));
+        };
+        let mut code = self.make(address, user, program)?;
+        if made_type(&found, method, program).keyword() != Some("void") {
+            code.push(Instruction::pop());
+        }
+        if method.is_static() {
+            return Ok(code);
+        }
+        let place = self.room(&found, user, program)?.places[0];
+        let place = [Instruction::ldc_i4(place as i32), Instruction::add()];
+        let types = found.types(program);
+        let (Some(input), Some(this)) = (self.inputs.first(), types.first()) else {
+            return Err(metadata::Error::Classes.into());
+        };
+        let object = input
+            .kind
+            .make(&[address, &place].concat(), *this, user, program)?;
+        // The code for the object is already at the start, so the check goes right behind it.
+        let rest = code.split_off(object.len());
+        code.extend([
+            Instruction::dup(),
+            branch(Opcode::BRTRUE, 3),
+            Instruction::pop(),
+            branch(Opcode::BR, rest.len() as i32 + 1),
+        ]);
+        code.extend(rest);
+        Ok(code)
+    }
+}
+
+/// Returns the type of what a method of a class returns.
+fn made_type<'a>(found: &'a Found<'_>, method: &'a Method<'_>, program: &'a Program) -> CsType<'a> {
+    found.made.parameter(program, &method.result)
+}
+
+/// Returns the instruction that calls a method, for which overrides of its object count as in C#.
+fn call(
+    method: &Method<'_>,
+    owner: CsType<'_>,
+    user: Class<'_>,
+    program: &Program,
+) -> Result<Instruction, MakeError> {
+    let token = method.token_for(owner, user, program)?;
+    Ok(if method.is_static() {
+        Instruction::call(token)
+    } else {
+        Instruction::callvirt(token)
+    })
 }
 
 impl Found<'_> {
     /// Returns the types of all inputs.
     fn types<'a>(&'a self, program: &'a Program) -> Vec<CsType<'a>> {
         match &self.source {
-            Source::Constructor(method) => types(program, &self.made, method),
+            Source::Constructor(method) => parameters(program, &self.made, method, 1),
+            Source::Method(method) => parameters(program, &self.made, method, 0),
             Source::Fields(fields) => fields.iter().map(|one| one.cs_type(program)).collect(),
         }
     }
@@ -690,13 +853,30 @@ pub(crate) fn token(
     Ok(user.module.type_token(&program.runtime, &signature)?)
 }
 
-/// Returns the types of a constructor's parameters behind the new object.
-fn types<'a>(
+/// Describes the parameters of all methods, without some at their start.
+fn describe(
+    methods: &[Method<'_>],
+    without: usize,
+    made: &Argument<'_>,
+    program: &Program,
+) -> String {
+    let describe = |method| {
+        let types = parameters(program, made, method, without);
+        let names: Vec<_> = types.iter().map(|one| one.describe()).collect();
+        names.join(", ")
+    };
+    let names: Vec<_> = methods.iter().map(describe).collect();
+    names.join(") or (")
+}
+
+/// Returns the types of a method's parameters, without some at their start.
+fn parameters<'a>(
     program: &'a Program,
     made: &'a Argument<'_>,
     method: &'a Method<'_>,
+    without: usize,
 ) -> Vec<CsType<'a>> {
-    let parameters = method.parameters.iter().skip(1);
+    let parameters = method.parameters.iter().skip(without);
     parameters.map(|one| made.parameter(program, one)).collect()
 }
 
@@ -755,7 +935,7 @@ impl Kind {
             Self::Value if cs_type.keyword() != Some("nuint") => Variable::of(cs_type, user),
             // The JIT would trust a more precise type and leave out the check of what a hook puts there.
             Self::Object => Variable::known(OBJECT[0], "object", program),
-            Self::New(constructor) => constructor.variable(user, program),
+            Self::New(constructor) | Self::Then(constructor) => constructor.variable(user, program),
             Self::List(list) => Ok(list.variable(cs_type, user, program)?.0),
             Self::Row(row) => row.variable(cs_type, user, program),
             Self::Generic(boxing) => {
@@ -833,18 +1013,16 @@ impl Kind {
             Self::New(constructor) => {
                 code.extend(constructor.make(address, user, program)?);
                 if cs_type.is_object() {
-                    if program
-                        .find_instance(constructor.class)?
-                        .class
-                        .is_struct()?
-                    {
-                        let made = program.find_argument(constructor.class)?;
-                        let made = token(made.cs_type(program), user, program)?;
-                        code.push(Instruction::box_(made));
+                    let made = constructor.result.unwrap_or(constructor.class);
+                    let made = program.find_argument(made)?;
+                    let made = made.cs_type(program);
+                    if !made.is_object() {
+                        code.push(Instruction::box_(class(made)?));
                     }
                     code.push(Instruction::castclass(class(cs_type)?));
                 }
             }
+            Self::Then(call) => code.extend(call.run(address, user, program)?),
         }
         Ok(code)
     }

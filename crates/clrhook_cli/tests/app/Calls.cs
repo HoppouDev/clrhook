@@ -1,0 +1,43 @@
+// The methods that hooks call, and those whose hooks do so.
+
+using System;
+using System.Collections.Generic;
+
+namespace MyApp;
+
+/// <summary>Has players that a hook can only get with a call.</summary>
+class Team(params Player[] players)
+{
+    private readonly List<Player> players = [.. players];
+
+    internal Player? Find(string name) => players.Find(player => player.Name == name);
+    internal int Add(Player player, Position place, int[] scores)
+    {
+        players.Add(player);
+        Console.WriteLine($"{player} joins at {place} with {string.Join(' ', scores)}");
+        return players.Count;
+    }
+
+    internal void Fail(string text) => throw new ArgumentException(text);
+    internal T? First<T>() where T : Player => players.Find(player => player is T) as T;
+    private void Hide() => players.Clear();
+}
+
+/// <summary>Has a value that a hook sets.</summary>
+class Note<T>
+{
+    internal T? Text { get; set; }
+}
+
+internal static class Calls
+{
+    internal static int Tick(Team team, int number)
+    {
+        Console.WriteLine($"tick {number}");
+        return number * 10;
+    }
+
+    internal static void Rest(int number) => Console.WriteLine($"rest {number}");
+    internal static Player? Leader(Team team) => null;
+    internal static string? Read(Note<string> note, int number) => note.Text;
+}

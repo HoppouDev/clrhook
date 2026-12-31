@@ -1320,8 +1320,7 @@ impl<'a> Method<'a> {
 
     /// Returns the types of its parameters without that of `this`.
     pub(crate) fn describe_parameters(&self, program: &Program) -> String {
-        let is_static = self.attributes & CorMethodAttr::mdStatic.bits() != 0;
-        let parameters = self.types(program).skip(1 + usize::from(!is_static));
+        let parameters = self.types(program).skip(1 + usize::from(!self.is_static()));
         let names: Vec<_> = parameters.map(CsType::describe).collect();
         names.join(", ")
     }
@@ -1373,6 +1372,16 @@ impl<'a> Method<'a> {
         let parameters = self.class.module.type_parameters(owner)?;
         let flags = parameters.get(*index as usize);
         Ok(flags.is_some_and(|flags| flags & ALLOWS_REF_STRUCT != 0))
+    }
+
+    pub(crate) fn is_static(&self) -> bool {
+        self.attributes & CorMethodAttr::mdStatic.bits() != 0
+    }
+
+    /// Returns whether it has type parameters of its own, besides those of its class.
+    pub(crate) fn has_own_types(&self) -> Result<bool, CallError> {
+        let types = self.class.module.type_parameters(self.token)?;
+        Ok(!types.is_empty())
     }
 
     /// Returns whether code of another class can call it, where a protected one counts as private.
@@ -1450,7 +1459,7 @@ impl<'a> Method<'a> {
         };
         let invalid = || clr_profiler_il::Error::from(ErrorKind::InvalidSignature);
         let number = |number: usize| compress_data(number as u32).ok_or_else(invalid);
-        let is_static = self.attributes & CorMethodAttr::mdStatic.bits() != 0;
+        let is_static = self.is_static();
         let parameters = &self.parameters[usize::from(!is_static)..];
         let mut signature = vec![0];
         if !is_static {
@@ -1801,6 +1810,12 @@ impl<'a> CsType<'a> {
         };
         self.is_struct_named(name)
             || self.is_object() && self.class().map_or(self.keyword() == Some("object"), takes)
+    }
+
+    /// Returns whether it is the type with this name, or takes an object of that class.
+    #[must_use]
+    pub fn gets(self, name: &str) -> bool {
+        self.describe() == name || self.takes(name)
     }
 
     /// Returns whether it can lead to an object of the class, or to the struct, with this full name.

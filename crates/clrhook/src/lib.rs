@@ -26,7 +26,7 @@ mod types;
 
 pub use generic::{Concrete, Generic};
 pub use hook::Flow;
-pub use make::Made;
+pub use make::{Called, Made};
 pub use object::{Object, Reference, Str};
 pub use slot::Slot;
 pub use types::{Changeable, Element, Type, Value};

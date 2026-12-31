@@ -203,6 +203,23 @@ static class Program
                 Console.WriteLine(News.CountWrong(one => News.Greet(amy, $"{one}") == $"Amy greets the great {one}"));
                 Console.WriteLine(News.CountWrongTasks(async one => (await News.Send($"{one}", one))?.ToString() == $"new <{one}> {one + 1} 0  [] (, ) Red False 0 <>").Result);
                 break;
+            case "calls":
+                Team team = new(new Player("Ann"), new Boss("Bob"));
+                for (int tick = 1; tick < 7; tick++)
+                {
+                    try
+                    {
+                        Console.WriteLine(Calls.Tick(team, tick));
+                    }
+                    catch (ArgumentException error)
+                    {
+                        Console.WriteLine(error.Message);
+                    }
+                }
+                Calls.Rest(1);
+                Console.WriteLine(Calls.Leader(team));
+                Console.WriteLine(News.CountWrong(one => Calls.Read(new(), one) == $"note {one}"));
+                break;
             case "new arrays":
                 Player nan = new("Ann"), pat = new("Bob");
                 Console.WriteLine($"{News.Names(0)?.Length} {string.Join(' ', News.Names(3) ?? [])}, {News.Table(3).Length} {string.Join('|', News.Table(3).Select(row => string.Join(' ', row)))}, {string.Join('|', News.Triangle(3).Select(row => string.Join(' ', row)))}");

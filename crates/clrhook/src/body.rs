@@ -29,6 +29,8 @@ pub(crate) struct Call {
     pub(crate) checks: Vec<Instruction>,
     /// What puts the result of the hook on the stack, if it can make the method return at once.
     pub(crate) skip: Option<Vec<Instruction>>,
+    /// Whether that puts nothing there, and the method goes on behind it.
+    pub(crate) goes_on: bool,
 }
 
 /// What changes in the body of a method.
@@ -234,6 +236,9 @@ fn insert(
             // `Flow::Run` is 0.
             editor.insert_branch_before(next, Opcode::BRFALSE, next)?;
             insert_code(editor, next, load)?;
+            if call.goes_on {
+                continue;
+            }
             if let Some((end, result)) = end {
                 editor.insert_before(next, [Instruction::stloc(result)])?;
                 editor.insert_branch_before(next, Opcode::LEAVE, end)?;
@@ -318,6 +323,7 @@ mod tests {
             loads: loads.to_vec(),
             checks: Vec::new(),
             skip: None,
+            goes_on: false,
         }
     }
 

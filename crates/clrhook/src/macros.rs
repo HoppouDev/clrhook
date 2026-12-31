@@ -542,6 +542,109 @@ macro_rules! new {
             $($(#[$input_attribute:meta])* $input:ident $(= $cs_name:literal)?: $type:ty),* $(,)?
         }
     ) => {
+        $crate::__made! {
+            $(#[$attribute])*
+            $visibility struct $name $(<$lifetime>)? = $class, ::core::option::Option::None, takes $class {
+                $($(#[$input_attribute])* $input $(= $cs_name)?: $type),*
+            }
+        }
+    };
+}
+
+/// Declares a Rust type for calls of a C# method, which run after a hook.
+///
+/// It takes what the method takes, in the same order but with any names, and first the object itself if the method isn't static.
+/// A hook that returns an `Option` of it makes the hooked method call the other one, and then go on as usual:
+///
+/// ```
+/// use clrhook::{Object, call, hooks};
+///
+/// call! {
+///     struct Heal<'call> = "MyApp.Player:Heal" {
+///         player: Option<Object<'call>>,
+///         amount: i32,
+///     }
+/// }
+///
+/// hooks! {
+///     "MyApp.Player:Move" => fn on_move(player: Object, _distance: i32) -> Option<Heal> {
+///         Some(Heal { player: Some(player), amount: 5 })
+///     }
+/// }
+/// ```
+///
+/// Setters of properties are methods as well, such as `MyApp.Player:set_Name`.
+/// Nothing happens if the object is null, but whatever the method throws goes to the caller of the hooked one.
+/// The method runs with its own hooks, so a hook that calls the method it belongs to never ends.
+///
+/// With the full name of its result behind an arrow, a call can be anywhere that a new object can be.
+/// That includes another call, so this finds a player first:
+///
+/// ```
+/// use clrhook::{Object, call};
+///
+/// call! {
+///     struct FindPlayer<'call> = "MyApp.World:Find" -> "MyApp.Player" {
+///         world: Option<Object<'call>>,
+///         name: String,
+///     }
+/// }
+///
+/// call! {
+///     struct Heal<'call> = "MyApp.Player:Heal" {
+///         player: FindPlayer<'call>,
+///         amount: i32,
+///     }
+/// }
+/// ```
+///
+/// Something from `new!` has no method that could run on its own:
+///
+/// ```compile_fail
+/// use clrhook::{hooks, new};
+///
+/// new! {
+///     struct NewPlayer = "MyApp.Player" {}
+/// }
+///
+/// hooks! {
+///     "MyApp.Game:Tick" => fn on_tick() -> Option<NewPlayer> {
+///         None
+///     }
+/// }
+/// ```
+#[macro_export]
+macro_rules! call {
+    (
+        $(#[$attribute:meta])*
+        $visibility:vis struct $name:ident $(<$lifetime:lifetime>)? = $method:literal $(-> $result:literal)? {
+            $($(#[$input_attribute:meta])* $input:ident: $type:ty),* $(,)?
+        }
+    ) => {
+        $crate::__made! {
+            $(#[$attribute])*
+            $visibility struct $name $(<$lifetime>)? = $method,
+            [$(::core::option::Option::Some($result),)? ::core::option::Option::None][0],
+            gets $($result)? {
+                $($(#[$input_attribute])* $input: $type),*
+            }
+        }
+
+        // SAFETY: Its name is that of a method.
+        unsafe impl $(<$lifetime>)? $crate::Called for $name $(<$lifetime>)? {}
+    };
+}
+
+/// Declares what `new!` and `call!` have in common.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __made {
+    (
+        $(#[$attribute:meta])*
+        $visibility:vis struct $name:ident $(<$lifetime:lifetime>)? = $class:literal, $result:expr, $matches:ident $($made:literal)? {
+            $($(#[$input_attribute:meta])* $input:ident $(= $cs_name:literal)?: $type:ty),*
+        }
+    ) => {
         $(#[$attribute])*
         #[derive(Clone, Debug)]
         $visibility struct $name $(<$lifetime>)? {
@@ -560,6 +663,7 @@ macro_rules! new {
                 const KIND: $crate::private::Kind =
                     $crate::private::Kind::New(&$crate::private::Constructor {
                         class: $class,
+                        result: $result,
                         inputs: &[$(
                             $crate::private::Input::new::<$type>(
                                 [$($cs_name,)? ::core::stringify!($input)][0],
@@ -569,8 +673,9 @@ macro_rules! new {
                         places: || &__PLACES,
                     });
 
-                fn matches(cs_type: $crate::private::CsType<'_>) -> bool {
-                    cs_type.takes($class)
+                fn matches(_cs_type: $crate::private::CsType<'_>) -> bool {
+                    // Without a name for its result, a call has none that anything could use.
+                    [$(_cs_type.$matches($made),)? false][0]
                 }
 
                 fn prepare(_layouts: &mut $crate::private::Layouts<'_>) {

@@ -595,6 +595,43 @@ fn makes_structs_with_new_objects() {
 }
 
 #[test]
+fn calls_other_methods_and_goes_on() {
+    let ticks = [
+        "tick 1", "10", "tick 2", "20", "tick 3", "30", "tick 4", "40",
+    ];
+    let others = ["tick 5", "50", "tick 6", "60", "rest 1", "", "20000"];
+    check_change(
+        "calls",
+        &[&ticks[..], &others].concat(),
+        &[
+            "hook: a new player",
+            "hook: a new player",
+            "hook: a new name",
+            "now Zoe",
+            "tick 1",
+            "11",
+            "tick 2",
+            "21",
+            "Bob moves 7",
+            "tick 3",
+            "31",
+            "tick 4",
+            "hook: a new player",
+            "Dan joins at (1 2.5 3) with 4 5",
+            "41",
+            "too bad",
+            "tick 6",
+            "61",
+            "hook: level 2",
+            "level 2",
+            "rest 1",
+            "Bob",
+            "0",
+        ],
+    );
+}
+
+#[test]
 fn replaces_arguments_and_results_with_new_objects() {
     check_change(
         "new arguments",
@@ -999,6 +1036,12 @@ const MISTAKES: &[&str] = &[
     "MyApp.Methods:Last: the hook takes (&Cell<i32>, Object), but the method takes (ref readonly int, int[])",
     "MyApp.Methods:Last: the hook takes (&Cell<i32>, &i32, Object), but after the method it takes (ref readonly int, ref readonly int, int[]) and can only change the result",
     "MyApp.Delegates:Changing: the function for MyApp.Change takes (&Cell<i32>, &Cell<WrongFields>) and returns nothing, but the delegate takes (ref int, ref readonly MyApp.Position) and returns void",
+    "MyApp.Calls:Rest: there is no colon between the class and the method in MyApp.Rock",
+    "MyApp.Calls:Rest: the class has no method of its own for MyApp.Player:Jump",
+    "MyApp.Calls:Tick: the call takes (Option<Object<'call>>, i32), but MyApp.Player:Rename takes (MyApp.Player, string)",
+    "MyApp.Calls:Leader: MyApp.Team:Find returns MyApp.Player, not MyApp.Load",
+    "MyApp.Calls:Tick: MyApp.Team:First has type parameters of its own, so `call!` can't use it",
+    "MyApp.Calls:Tick: the hooked method has no access to MyApp.Team:Hide",
     "System.ValueTuple`2<byte, double>: the field Item2 is of the type double, not f32",
     "System.ValueTuple`2<System.Nullable`1<int>, int>: it takes 16 bytes in C# and 12 in Rust, so put `#[repr(align(8))]` in front of it",
     "System.Nullable`1: System.Nullable`1 is generic, so add its types, as in `System.Nullable`1<int>`",

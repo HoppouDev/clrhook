@@ -1363,6 +1363,11 @@ hooks! {
         Some(SetText { note: Some(note), text: format!("note {number}") })
     }
 
+    "MyApp.Calls:Search" => fn on_search(team: Object) -> Option<Rename> {
+        let player = FindPlayer { team: Some(team), name: "Nobody".to_owned() };
+        Some(Rename { player, name: "x".repeat(1 << 20) })
+    }
+
     "MyApp.Calls:Title" => fn on_note_title(note: Object) -> Option<SetTitle> {
         Some(SetTitle { note: Some(note), title: "new".to_owned() })
     }

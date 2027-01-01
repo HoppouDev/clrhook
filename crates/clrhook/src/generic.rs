@@ -177,4 +177,9 @@ unsafe impl<V: Made> Made for Generic<V> {
         // SAFETY: The caller guarantees a variable for the value inside.
         unsafe { self.0.write(place) };
     }
+
+    unsafe fn discard(place: *mut ()) {
+        // SAFETY: The caller guarantees the value inside.
+        unsafe { V::discard(place) };
+    }
 }

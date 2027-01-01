@@ -59,6 +59,7 @@ That can include objects, which the garbage collector has to find there, so the 
 Its order in memory is up to the runtime, and the attach stores the place of each input for the hook.
 A type from `call!` is a constructor with a method behind the name of its class, so all of this applies to it as well.
 When a hook returns an `Option` of one, the method calls the other one right behind the hook, drops its result and goes on, and the check for null is in the method because Rust never sees the object.
+If that is null, the method calls back into Rust to free what the hook has left for the other inputs.
 A new struct also has a place in that variable, where the method fills it field by field, because not every struct has a constructor for that.
 For a new string or array, the hook leaves the address of a copy, and the method makes an object of that length and calls back into Rust to fill it.
 A delegate can only lead to a .NET method, so the module gets one more class with a static method that calls the function like a hook.

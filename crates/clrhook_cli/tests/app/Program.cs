@@ -220,7 +220,7 @@ static class Program
                 Console.WriteLine(Calls.Leader(team));
                 Console.WriteLine(News.CountWrong(one => Calls.Read(new(), one) == $"note {one}"));
                 Console.WriteLine(Calls.Arrive(4).GetAwaiter().GetResult());
-                Console.WriteLine($"{Calls.Title(new())} {Calls.IsOptional(new("any"))}");
+                Console.WriteLine($"{Calls.Title(new())} {Calls.IsOptional(new("any"))} {Calls.Grows(team)}");
                 break;
             case "new arrays":
                 Player nan = new("Ann"), pat = new("Bob");

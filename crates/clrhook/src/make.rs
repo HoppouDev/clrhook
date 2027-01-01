@@ -3,7 +3,7 @@
 //! The hook writes what is needed into a local variable of the method, and the method does the rest.
 
 use std::ops::ControlFlow;
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::vec;
 
@@ -34,6 +34,14 @@ const NEXT: &[u8] = &[
     0,
     2,
     CorElementType::ELEMENT_TYPE_I4.0 as u8,
+    CorElementType::ELEMENT_TYPE_I.0 as u8,
+    CorElementType::ELEMENT_TYPE_I.0 as u8,
+];
+/// The signature of `void Discard(nint, nint)`.
+const DISCARD: &[u8] = &[
+    0,
+    2,
+    CorElementType::ELEMENT_TYPE_VOID.0 as u8,
     CorElementType::ELEMENT_TYPE_I.0 as u8,
     CorElementType::ELEMENT_TYPE_I.0 as u8,
 ];
@@ -124,6 +132,7 @@ pub struct Input {
     matches: fn(CsType<'_>) -> bool,
     /// The same for a field, which can also be a number that only looks like the type in memory.
     fits: fn(CsType<'_>) -> bool,
+    discard: unsafe fn(*mut ()),
 }
 
 /// What a [`Constructor`] has turned out to be in the program.
@@ -263,6 +272,19 @@ pub unsafe trait Made: Sized {
     /// `place` must be in a variable that is made for this type, after `prepare` has found no problem.
     #[doc(hidden)]
     unsafe fn write(self, place: *mut ());
+
+    /// Frees what `write` has left in a local variable, for a method that makes no value of it.
+    ///
+    /// # Safety
+    ///
+    /// `place` must have what `write` has left there, which nothing may use again.
+    #[doc(hidden)]
+    unsafe fn discard(place: *mut ()) {
+        if let Kind::New(constructor) = Self::KIND {
+            // SAFETY: The caller guarantees the variable, which has all inputs.
+            unsafe { constructor.discard(place, 0) };
+        }
+    }
 }
 
 /// A type from `call!`, whose call can also run on its own.
@@ -433,6 +455,11 @@ unsafe impl Made for String {
         // SAFETY: The caller guarantees room for an address.
         unsafe { place.cast::<*mut Buffer<u16>>().write_unaligned(buffer) };
     }
+
+    unsafe fn discard(place: *mut ()) {
+        // SAFETY: The caller guarantees the address of such a buffer.
+        unsafe { free::<Buffer<u16>>(place) };
+    }
 }
 
 // SAFETY: The method makes an array of the same length, and either copies the elements or makes them as well.
@@ -462,6 +489,16 @@ unsafe impl<T: Made + 'static> Made for Vec<T> {
         };
         // SAFETY: The caller guarantees room for an address.
         unsafe { place.cast::<*mut ()>().write_unaligned(elements) };
+    }
+
+    unsafe fn discard(place: *mut ()) {
+        if T::PLAIN {
+            // SAFETY: The caller guarantees the address of what `write` makes of plain elements.
+            unsafe { free::<Buffer<T>>(place) };
+        } else {
+            // SAFETY: The caller guarantees the address of what `write` makes of other elements.
+            unsafe { free::<Queue<T>>(place) };
+        }
     }
 }
 
@@ -495,6 +532,25 @@ unsafe impl<T: Made + Element + Copy, const LEN: usize> Made for [T; LEN] {
             unsafe { place.cast::<*mut Buffer<T>>().write_unaligned(buffer) };
         }
     }
+
+    unsafe fn discard(place: *mut ()) {
+        if !matches!(Self::KIND, Kind::Row(_)) {
+            // SAFETY: The caller guarantees the address of such a buffer.
+            unsafe { free::<Buffer<T>>(place) };
+        }
+    }
+}
+
+/// Frees the buffer or queue whose address is at a place.
+///
+/// # Safety
+///
+/// The address must be from `leak` of this type, and nothing may use it again.
+unsafe fn free<T>(place: *mut ()) {
+    // SAFETY: The caller guarantees the address.
+    let address = unsafe { place.cast::<*mut T>().read_unaligned() };
+    // SAFETY: The caller guarantees that it is from `leak`.
+    drop(unsafe { Box::from_raw(address) });
 }
 
 impl<T: Made> Outcome for ControlFlow<T> {
@@ -556,11 +612,36 @@ impl Input {
             name,
             matches: T::matches,
             fits: T::fits,
+            discard: T::discard,
         }
     }
 }
 
 impl Constructor {
+    /// Frees what a hook has left for the inputs in a variable, without some at their start.
+    ///
+    /// # Safety
+    ///
+    /// The variable must have all of these inputs, which nothing may use again.
+    unsafe fn discard(&self, variable: *mut (), without: usize) {
+        let inputs = self.inputs.iter().zip((self.places)());
+        for (input, place) in inputs.skip(without) {
+            let place = variable.wrapping_byte_add(place.load(Ordering::Relaxed));
+            // SAFETY: The caller guarantees the input, which the attach has put there.
+            unsafe { (input.discard)(place) };
+        }
+    }
+
+    /// Does the same for a method that has made only the first input.
+    ///
+    /// # Safety
+    ///
+    /// The variable must have all other inputs, which nothing may use again.
+    unsafe extern "C" fn discard_others(&self, variable: *mut ()) {
+        // SAFETY: The caller guarantees the same.
+        unsafe { self.discard(variable, 1) };
+    }
+
     /// Finds the class with its types, and where all inputs go.
     fn find<'a>(&self, program: &'a Program) -> Result<Found<'a>, MakeError> {
         if self.class.contains(':') {
@@ -774,7 +855,7 @@ impl Constructor {
 
     /// Returns what calls the method and drops its result, unless the object for it is null.
     fn run(
-        &self,
+        &'static self,
         address: &[Instruction],
         user: Class<'_>,
         program: &Program,
@@ -801,12 +882,24 @@ impl Constructor {
             .make(&[address, &place].concat(), *this, user, program)?;
         // The code for the object is already at the start, so the check goes right behind it.
         let rest = code.split_off(object.len());
-        code.extend([
-            Instruction::dup(),
-            branch(Opcode::BRTRUE, 3),
+        let mut left = vec![
             Instruction::pop(),
+            Instruction::ldc_i8(ptr::from_ref(self) as i64),
+            Instruction::conv_i(),
+        ];
+        left.extend_from_slice(address);
+        left.extend([
+            Instruction::conv_u(),
+            Instruction::ldc_i8(Self::discard_others as *const () as i64),
+            Instruction::conv_i(),
+            Instruction::calli(user.module.signature_token(&program.runtime, DISCARD)?),
             branch(Opcode::BR, rest.len() as i32 + 1),
         ]);
+        code.extend([
+            Instruction::dup(),
+            branch(Opcode::BRTRUE, left.len() as i32 + 1),
+        ]);
+        code.extend(left);
         code.extend(rest);
         Ok(code)
     }
@@ -1198,6 +1291,43 @@ fn call_fill(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Counts how many of its kind are gone.
+    struct Counted<'a>(&'a AtomicUsize);
+
+    // SAFETY: No method ever makes it.
+    unsafe impl Made for Counted<'static> {
+        const KIND: Kind = Kind::Value;
+
+        fn matches(_cs_type: CsType<'_>) -> bool {
+            false
+        }
+
+        unsafe fn write(self, _place: *mut ()) {}
+    }
+
+    impl Drop for Counted<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn frees_what_no_method_makes_an_object_of() {
+        static GONE: AtomicUsize = AtomicUsize::new(0);
+        let mut address = ptr::null_mut::<()>();
+        let place = (&raw mut address).cast();
+        // SAFETY: There is room for an address.
+        unsafe { vec![Counted(&GONE), Counted(&GONE)].write(place) };
+        assert_eq!(GONE.load(Ordering::Relaxed), 0);
+        // SAFETY: The elements are still there.
+        unsafe { Vec::<Counted<'static>>::discard(place) };
+        assert_eq!(GONE.load(Ordering::Relaxed), 2);
+        // SAFETY: There is room for an address, and Miri finds the text if it stays.
+        unsafe { "text".to_owned().write(place) };
+        // SAFETY: The text is still there.
+        unsafe { String::discard(place) };
+    }
 
     #[test]
     fn fills_an_object_behind_its_start() {

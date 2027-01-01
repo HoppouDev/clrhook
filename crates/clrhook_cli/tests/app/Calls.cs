@@ -43,6 +43,20 @@ internal static class Calls
     internal static void Rest(int number) => Console.WriteLine($"rest {number}");
     internal static Player? Leader(Team team) => null;
     internal static string? Read(Note<string> note, int number) => note.Text;
+    internal static int Search(Team team) => 1;
+
+    // Returns whether many calls leave something behind, for which the hook has a megabyte of text each time.
+    internal static bool Grows(Team team)
+    {
+        Search(team);
+        long before = Environment.WorkingSet;
+        for (int i = 0; i < 200; i++)
+        {
+            Search(team);
+        }
+        return Environment.WorkingSet - before > 100_000_000;
+    }
+
     internal static string? Title(Note<string> note) => note.Title;
     internal static bool IsOptional(CompilerFeatureRequiredAttribute feature) => feature.IsOptional;
 

@@ -24,6 +24,18 @@ static class Generics
     }
 }
 
+class Shelf<T>
+{
+    internal enum Size : byte
+    {
+        Small,
+        Large = 200,
+    }
+
+    internal static string Label(Size size) => $"{size} for {typeof(T).Name}";
+    internal static Size Next(Size size) => size;
+}
+
 class Cell<T>(T value)
 {
     private T value = value;

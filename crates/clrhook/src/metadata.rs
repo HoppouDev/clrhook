@@ -1884,7 +1884,7 @@ impl<'a> CsType<'a> {
     pub(crate) fn keyword(self) -> Option<&'static str> {
         match self.signature {
             TypeSignature::Primitive(element) => Some(keyword(*element)),
-            TypeSignature::Class { .. } => {
+            TypeSignature::Class { .. } | TypeSignature::GenericInstance { .. } => {
                 let class = self.class()?;
                 class.enum_keyword().or_else(|| class.built_in_keyword())
             }

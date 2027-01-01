@@ -792,6 +792,15 @@ fn takes_and_changes_values_of_type_parameters() {
 }
 
 #[test]
+fn takes_enums_of_generic_classes_as_numbers() {
+    check_change(
+        "nested enums",
+        &["Large for Int32 Small"],
+        &["hook: size 200", "Large for Int32 Large"],
+    );
+}
+
+#[test]
 fn makes_delegates_that_call_functions() {
     check_change(
         "delegates",

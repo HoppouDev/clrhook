@@ -56,6 +56,9 @@ static class Program
             case "built-in types":
                 Console.WriteLine($"[{"ab".PadRight(4)}] {5.GetTypeCode()}");
                 break;
+            case "nested enums":
+                Console.WriteLine($"{Shelf<int>.Label(Shelf<int>.Size.Large)} {Shelf<string>.Next(Shelf<string>.Size.Small)}");
+                break;
             case "fields":
                 Boss eve = new("Eve") { Health = 1e3, Rank = 'é' };
                 Player flo = new("Flo") { Friend = eve, Last = new() { Source = eve, Amount = 5, Fatal = true } };

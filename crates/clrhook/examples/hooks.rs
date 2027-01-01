@@ -1079,6 +1079,14 @@ hooks! {
         println!("hook: T");
     }
 
+    "MyApp.Shelf`1:Label" => fn on_shelf(size: u8) {
+        println!("hook: size {size}");
+    }
+
+    after "MyApp.Shelf`1:Next" => fn after_next(next: &mut u8, _size: u8) {
+        *next = 200;
+    }
+
     "MyApp.Generics:Row" => fn on_row(_value: Generic<i32>) -> ControlFlow<Vec<Generic<i32>>> {
         ControlFlow::Break(vec![Generic(7), Generic(8)])
     }

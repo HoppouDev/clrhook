@@ -43,6 +43,11 @@ static class Delegates
     }
 }
 
+static class Closures
+{
+    internal static Func<string> Capture(int number, string text) => () => $"{text} {number}";
+}
+
 class Watcher<T>(T value)
 {
     internal event Action<int>? Changed;

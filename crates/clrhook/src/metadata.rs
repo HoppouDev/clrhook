@@ -1962,14 +1962,18 @@ fn own_types(count: u32) -> Vec<TypeSignature> {
 
 /// Returns whether the name of a generic class lacks its types, whose number it ends with, as in ``List`1``.
 pub(crate) fn is_open(name: &str) -> bool {
-    name.contains('`') && !name.contains('<')
+    name.contains('`') && split_arguments(name).1.is_empty()
 }
 
 /// Splits the name of a generic class from those of its types, which are missing for any other.
 fn split_arguments(name: &str) -> (&str, Vec<&str>) {
-    let Some((class, rest)) = name.split_once('<') else {
+    // The compiler also starts names of its own with it, such as those of the classes for lambdas.
+    let is_own = |class: &str| class.is_empty() || class.ends_with(['+', '.', '!', '<']);
+    let mut starts = name.match_indices('<').map(|(start, _)| start);
+    let Some(start) = starts.find(|start| !is_own(&name[..*start])) else {
         return (name, Vec::new());
     };
+    let (class, rest) = (&name[..start], &name[start + 1..]);
     let rest = rest.strip_suffix('>').unwrap_or(rest);
     let (mut arguments, mut depth, mut start) = (Vec::new(), 0, 0);
     for (index, one) in rest.char_indices() {
@@ -2097,5 +2101,10 @@ mod tests {
         assert_eq!(split_arguments(nested), ("System.ValueTuple`2", expected));
         assert_eq!(split_arguments("A.B"), ("A.B", vec![]));
         assert_eq!(split_arguments("A`1<"), ("A`1", vec![""]));
+        let lambda = "A+<>c+<<Run>b__0>d";
+        assert_eq!(split_arguments(lambda), (lambda, vec![]));
+        let generic = "A`1+<>c<B+<>c, int>";
+        assert_eq!(split_arguments(generic), ("A`1+<>c", vec!["B+<>c", "int"]));
+        assert!(is_open("A`1+<>c") && !is_open(generic));
     }
 }

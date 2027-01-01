@@ -801,6 +801,11 @@ fn takes_enums_of_generic_classes_as_numbers() {
 }
 
 #[test]
+fn reads_what_a_lambda_has_captured() {
+    check("lambdas", &["hook: 4 four", "four 4"]);
+}
+
+#[test]
 fn makes_delegates_that_call_functions() {
     check_change(
         "delegates",

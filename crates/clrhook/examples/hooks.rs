@@ -194,6 +194,13 @@ class! {
 }
 
 class! {
+    struct Captured = "MyApp.Closures+<>c__DisplayClass0_0" {
+        number: i32,
+        text: Str,
+    }
+}
+
+class! {
     struct Union = "MyApp.Union" {
         number = "Number": i32,
         same = "Same": f32,
@@ -1113,6 +1120,10 @@ hooks! {
 
     "MyApp.Generics:Text" => fn on_text_parameter(_value: Generic<Object>) -> ControlFlow<Generic<String>> {
         ControlFlow::Break(Generic("made".to_owned()))
+    }
+
+    "MyApp.Closures+<>c__DisplayClass0_0:<Capture>b__0" => fn on_lambda(captured: Captured) {
+        println!("hook: {} {}", captured.number(), captured.text());
     }
 
     "MyApp.Delegates:Apply" => fn on_apply_delegate(change: Slot<Object, Double>, _number: i32) {

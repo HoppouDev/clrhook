@@ -1349,6 +1349,14 @@ hooks! {
         Some(SetText { note: Some(note), text: format!("note {number}") })
     }
 
+    "MyApp.Calls:Arrive" => fn on_arrive(number: i32) -> Option<ResetStats> {
+        Some(ResetStats { level: number })
+    }
+
+    after async "MyApp.Calls:Arrive" => fn after_arrive(place: &mut Position) {
+        place.x += 1.0;
+    }
+
     after "MyApp.Methods:Inner" => fn after_inner(name: Str, number: i32) {
         println!("hook: {name} {number}");
     }

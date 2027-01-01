@@ -599,7 +599,9 @@ fn calls_other_methods_and_goes_on() {
     let ticks = [
         "tick 1", "10", "tick 2", "20", "tick 3", "30", "tick 4", "40",
     ];
-    let others = ["tick 5", "50", "tick 6", "60", "rest 1", "", "20000"];
+    let others = [
+        "tick 5", "50", "tick 6", "60", "rest 1", "", "20000", "(1 4 2)",
+    ];
     check_change(
         "calls",
         &[&ticks[..], &others].concat(),
@@ -627,6 +629,9 @@ fn calls_other_methods_and_goes_on() {
             "rest 1",
             "Bob",
             "0",
+            "hook: level 4",
+            "level 4",
+            "(1 5 2)",
         ],
     );
 }

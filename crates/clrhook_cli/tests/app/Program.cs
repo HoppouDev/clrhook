@@ -219,6 +219,7 @@ static class Program
                 Calls.Rest(1);
                 Console.WriteLine(Calls.Leader(team));
                 Console.WriteLine(News.CountWrong(one => Calls.Read(new(), one) == $"note {one}"));
+                Console.WriteLine(Calls.Arrive(4).GetAwaiter().GetResult());
                 break;
             case "new arrays":
                 Player nan = new("Ann"), pat = new("Bob");

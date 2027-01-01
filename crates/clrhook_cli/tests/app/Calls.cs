@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 
 namespace MyApp;
 
@@ -40,4 +41,10 @@ internal static class Calls
     internal static void Rest(int number) => Console.WriteLine($"rest {number}");
     internal static Player? Leader(Team team) => null;
     internal static string? Read(Note<string> note, int number) => note.Text;
+
+    internal static async Task<Position> Arrive(int number)
+    {
+        await Task.Yield();
+        return new(1, number, 2);
+    }
 }

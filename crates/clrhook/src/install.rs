@@ -173,10 +173,10 @@ fn new_code(program: &Program, targets: &[Target<'_>]) -> Result<Vec<u8>, MakeEr
     let old = MethodHeader::parse(code).map_err(metadata::Error::from)?;
     let old = old.local_var_sig_tok();
     let mut locals = Locals::new(module.locals(old)?.0);
-    let using = before.iter().filter(|one| one.hook.skip.is_some());
-    let result = using
-        .chain(&after)
-        .find_map(|one| result_type(&one.method, program));
+    // The code of a runtime-async method returns what only these hooks expect, and not the declared task.
+    let result = after
+        .first()
+        .and_then(|one| result_type(&one.method, program));
     let result = result.map(|one| locals.add(one));
     let calls = |targets: &[&Target<'_>], result: Option<u16>, locals: &mut Locals| {
         let calls = targets.iter().map(|one| {

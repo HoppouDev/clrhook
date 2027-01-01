@@ -53,6 +53,9 @@ static class Program
                 new Box<string>("text").Open(1);
                 new Box<int>(7).Open(2);
                 break;
+            case "built-in types":
+                Console.WriteLine($"[{"ab".PadRight(4)}] {5.GetTypeCode()}");
+                break;
             case "fields":
                 Boss eve = new("Eve") { Health = 1e3, Rank = 'é' };
                 Player flo = new("Flo") { Friend = eve, Last = new() { Source = eve, Amount = 5, Fatal = true } };

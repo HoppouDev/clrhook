@@ -486,6 +486,14 @@ hooks! {
         println!("hook: open {times}");
     }
 
+    "System.String:PadRight" => fn on_pad(text: Str, width: i32) {
+        println!("hook: {text} {width}");
+    }
+
+    "System.Int32:GetTypeCode" => fn on_type_code(number: &i32) {
+        println!("hook: {number}");
+    }
+
     "MyApp.Player:Show" => fn on_show(player: Player) {
         let (level, alive, place) = (player.level(), player.alive(), player.place());
         let (scores, last) = (player.scores(), describe(player.last()));

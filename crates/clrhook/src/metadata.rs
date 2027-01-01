@@ -1262,6 +1262,16 @@ impl<'a> Class<'a> {
         }
     }
 
+    /// Returns the C# keyword for a class of the runtime that has one, which signatures use for everything but `this`.
+    fn built_in_keyword(self) -> Option<&'static str> {
+        if self.module.assembly != CORE_LIBRARY {
+            return None;
+        }
+        let name = self.module.class_name(Token::from_raw(self.token)).ok()?;
+        let found = KEYWORDS.iter().find(|(.., class)| *class == name);
+        found.map(|(_, keyword, _)| *keyword)
+    }
+
     /// Returns the type of a field that the class doesn't inherit.
     pub(crate) fn field_type(self, name: &str) -> Option<TypeSignature> {
         let (import, name) = (&self.module.import, to_utf16(name));
@@ -1874,7 +1884,10 @@ impl<'a> CsType<'a> {
     pub(crate) fn keyword(self) -> Option<&'static str> {
         match self.signature {
             TypeSignature::Primitive(element) => Some(keyword(*element)),
-            TypeSignature::Class { .. } => self.class()?.enum_keyword(),
+            TypeSignature::Class { .. } => {
+                let class = self.class()?;
+                class.enum_keyword().or_else(|| class.built_in_keyword())
+            }
             TypeSignature::Pointer(_) | TypeSignature::FunctionPointer(_) => Some("nuint"),
             _ => None,
         }
@@ -1908,7 +1921,7 @@ impl<'a> CsType<'a> {
                 ..
             }
         );
-        is_value && self.keyword().is_none()
+        is_value && self.class().and_then(Class::enum_keyword).is_none()
     }
 }
 

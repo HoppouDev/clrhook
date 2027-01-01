@@ -398,6 +398,11 @@ fn finds_constructors_properties_and_nested_and_generic_classes() {
 }
 
 #[test]
+fn hands_over_the_object_of_strings_and_numbers() {
+    check("built-in types", &["hook: ab 4", "hook: 5", "[ab  ] Int32"]);
+}
+
+#[test]
 fn runs_hooks_once_and_in_order() {
     check_change(
         "bodies",

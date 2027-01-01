@@ -1479,12 +1479,50 @@ impl<'a> Method<'a> {
         }
         signature.extend(number(parameters.len())?);
         for parameter in [&self.result].into_iter().chain(parameters) {
+            signature.extend(self.modifiers(parameter, user, program)?);
             // Each `T` stays one, because the class or the method says what it is.
             signature.extend(CsType::new(program, self.class.module, parameter).encode(user)?);
         }
         Ok(user
             .module
             .member_token(runtime, class, &self.name, &signature)?)
+    }
+
+    /// Returns the bytes of the modifiers in front of a type, as the result of an `init` setter has one.
+    ///
+    /// They only matter to compilers, but the runtime finds no method without them.
+    fn modifiers(
+        &self,
+        mut signature: &TypeSignature,
+        user: Class<'_>,
+        program: &Program,
+    ) -> Result<Vec<u8>, Error> {
+        let (module, mut bytes) = (self.class.module, Vec::new());
+        while let TypeSignature::Modifier {
+            required,
+            token,
+            element,
+        } = signature
+        {
+            let token = if module == user.module {
+                *token
+            } else {
+                let class = program.resolve(module, *token);
+                let class = class.ok_or_else(|| {
+                    Error::Unknown(module.class_name(*token).unwrap_or_else(|_| "?".to_owned()))
+                })?;
+                class.token_for(user, program)?
+            };
+            let kind = if *required {
+                CorElementType::ELEMENT_TYPE_CMOD_REQD
+            } else {
+                CorElementType::ELEMENT_TYPE_CMOD_OPT
+            };
+            bytes.push(kind.0 as u8);
+            bytes.extend(compress_token(token).ok_or(Error::Classes)?);
+            signature = element;
+        }
+        Ok(bytes)
     }
 }
 

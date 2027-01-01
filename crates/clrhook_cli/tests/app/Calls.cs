@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 
 namespace MyApp;
@@ -28,6 +29,7 @@ class Team(params Player[] players)
 class Note<T>
 {
     internal T? Text { get; set; }
+    internal T? Title { get; init; }
 }
 
 internal static class Calls
@@ -41,6 +43,8 @@ internal static class Calls
     internal static void Rest(int number) => Console.WriteLine($"rest {number}");
     internal static Player? Leader(Team team) => null;
     internal static string? Read(Note<string> note, int number) => note.Text;
+    internal static string? Title(Note<string> note) => note.Title;
+    internal static bool IsOptional(CompilerFeatureRequiredAttribute feature) => feature.IsOptional;
 
     internal static async Task<Position> Arrive(int number)
     {

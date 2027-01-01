@@ -336,6 +336,20 @@ call! {
     }
 }
 
+call! {
+    struct SetTitle<'call> = "MyApp.Note`1<string>:set_Title" {
+        note: Option<Object<'call>>,
+        title: String,
+    }
+}
+
+call! {
+    struct SetOptional<'call> = "System.Runtime.CompilerServices.CompilerFeatureRequiredAttribute:set_IsOptional" {
+        feature: Option<Object<'call>>,
+        is_optional: bool,
+    }
+}
+
 new! {
     struct NewList = "System.Collections.Generic.List`1<int>" {
         capacity: i32,
@@ -1347,6 +1361,14 @@ hooks! {
 
     "MyApp.Calls:Read" => fn on_read(note: Object, number: i32) -> Option<SetText> {
         Some(SetText { note: Some(note), text: format!("note {number}") })
+    }
+
+    "MyApp.Calls:Title" => fn on_note_title(note: Object) -> Option<SetTitle> {
+        Some(SetTitle { note: Some(note), title: "new".to_owned() })
+    }
+
+    "MyApp.Calls:IsOptional" => fn on_is_optional(feature: Object) -> Option<SetOptional> {
+        Some(SetOptional { feature: Some(feature), is_optional: true })
     }
 
     "MyApp.Calls:Arrive" => fn on_arrive(number: i32) -> Option<ResetStats> {

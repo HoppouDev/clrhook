@@ -600,7 +600,7 @@ fn calls_other_methods_and_goes_on() {
         "tick 1", "10", "tick 2", "20", "tick 3", "30", "tick 4", "40",
     ];
     let others = [
-        "tick 5", "50", "tick 6", "60", "rest 1", "", "20000", "(1 4 2)",
+        "tick 5", "50", "tick 6", "60", "rest 1", "", "20000", "(1 4 2)", " False",
     ];
     check_change(
         "calls",
@@ -632,6 +632,7 @@ fn calls_other_methods_and_goes_on() {
             "hook: level 4",
             "level 4",
             "(1 5 2)",
+            "new True",
         ],
     );
 }

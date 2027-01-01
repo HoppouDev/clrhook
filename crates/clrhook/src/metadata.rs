@@ -1798,8 +1798,13 @@ impl<'a> CsType<'a> {
     /// Returns whether it is the struct with this full name, which has its types if it is generic.
     #[must_use]
     pub fn is_struct_named(self, name: &str) -> bool {
-        let named = || self.program.find_argument(name);
-        self.is_struct() && named().is_ok_and(|one| self.is_same(one.cs_type(self.program)))
+        self.is_struct() && self.is_named(name)
+    }
+
+    /// Returns whether it is the type with this full name.
+    pub(crate) fn is_named(self, name: &str) -> bool {
+        let named = self.program.find_argument(name);
+        named.is_ok_and(|one| self.is_same(one.cs_type(self.program)))
     }
 
     /// Returns whether two types are the same, where one with a `T` equals none.

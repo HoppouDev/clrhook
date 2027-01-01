@@ -681,8 +681,10 @@ impl Constructor {
             return Err(MakeError::Open(self.class));
         }
         if let Some(expected) = self.result {
-            let result = made.parameter(program, &method.result).describe();
-            if result != expected {
+            let result = made.parameter(program, &method.result);
+            // The name can have an assembly in front, which the description never has.
+            if result.describe() != expected && !result.is_named(expected) {
+                let result = result.describe();
                 return Err(MakeError::Result(self.class, result, expected));
             }
         }

@@ -301,6 +301,13 @@ call! {
 }
 
 call! {
+    struct FindLeader<'call> = "MyApp.Team:Find" -> "MyApp!MyApp.Player" {
+        team: Option<Object<'call>>,
+        name: String,
+    }
+}
+
+call! {
     struct Rename<'call> = "MyApp.Player:Rename" {
         player: FindPlayer<'call>,
         name: String,
@@ -1382,8 +1389,8 @@ hooks! {
         Some(ResetStats { level: number + 1 })
     }
 
-    "MyApp.Calls:Leader" => fn on_leader(team: Object) -> ControlFlow<FindPlayer> {
-        ControlFlow::Break(FindPlayer { team: Some(team), name: "Bob".to_owned() })
+    "MyApp.Calls:Leader" => fn on_leader(team: Object) -> ControlFlow<FindLeader> {
+        ControlFlow::Break(FindLeader { team: Some(team), name: "Bob".to_owned() })
     }
 
     "MyApp.Calls:Read" => fn on_read(note: Object, number: i32) -> Option<SetText> {

@@ -388,6 +388,8 @@ hooks! {
     ) {}
     "MyApp.Methods:Last" => fn changed_ref_readonly(_other: &Cell<i32>, _numbers: Object) {}
     after "MyApp.Methods:Last" => fn changed_result(_last: &Cell<i32>, _other: &i32, _numbers: Object) {}
+    "MyApp.Position:ToString" => fn changed_this(_position: &Cell<WrongFields>) {}
+    "MyApp.Big:ToString" => fn changed_readonly_struct(_big: &Cell<WrongOrder>) {}
     "MyApp.Delegates:Changing" => fn changed_in_delegate() -> ControlFlow<WrongChange> {
         ControlFlow::Break(WrongChange)
     }

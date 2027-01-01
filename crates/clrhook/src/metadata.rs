@@ -38,7 +38,7 @@ const RUNTIME_ASYNC: u32 = 0x2000;
 /// The flag of a type parameter that says `allows ref struct`.
 const ALLOWS_REF_STRUCT: u32 = 0x20;
 
-/// The attributes by which the compiler marks an `in` and a `ref readonly`.
+/// The attributes by which the compiler marks an `in` and a `ref readonly`, the first of them also what is `readonly`.
 const READ_ONLY: [&str; 2] = [
     "System.Runtime.CompilerServices.IsReadOnlyAttribute",
     "System.Runtime.CompilerServices.RequiresLocationAttribute",
@@ -1105,7 +1105,7 @@ impl<'a> Class<'a> {
             .collect();
         if attributes & CorMethodAttr::mdStatic.bits() == 0 {
             parameters.insert(0, self.this()?);
-            read_only.insert(1, false);
+            read_only.insert(1, self.keeps_this(token, attributes));
         }
         Ok(Method {
             class: self,
@@ -1118,6 +1118,14 @@ impl<'a> Class<'a> {
             attributes,
             is_runtime_async: flags & RUNTIME_ASYNC != 0,
         })
+    }
+
+    /// Returns whether a method changes nothing about its struct, which can then be in memory that nothing may write to.
+    fn keeps_this(self, method: mdMethodDef, attributes: u32) -> bool {
+        let is_marked = |owner| self.module.attribute(owner, READ_ONLY[0]).is_some();
+        // The constructor of a `readonly` struct still sets its fields.
+        let is_constructor = attributes & CorMethodAttr::mdRTSpecialName.bits() != 0;
+        is_marked(method) || !is_constructor && is_marked(self.token)
     }
 
     /// Returns the type of `this`, which is a reference to the value in the methods of a struct.

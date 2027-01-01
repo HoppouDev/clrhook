@@ -56,7 +56,7 @@ The function takes all of the method's parameters, after the object itself if th
 | class or interface | a type declared with `class!`, or `Object` for any object |
 | any object that can be null | `Option`, such as `Option<Str>` |
 | `ref` or `out` | `&T` to read it, or `&Cell<T>` to change a number or struct |
-| `in` or `ref readonly` | `&T`, because it can lead to memory that nothing may change |
+| `in`, `ref readonly` or the struct of a `readonly` method | `&T`, because it can lead to memory that nothing may change |
 | number, `bool` or struct to change | `&mut T`, such as `&mut i32` |
 | type parameter, such as the `T` of `List<T>` | `Generic`, such as `Generic<i32>` |
 

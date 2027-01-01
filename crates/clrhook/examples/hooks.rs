@@ -635,6 +635,9 @@ hooks! {
         println!("hook: {result:?} again");
     }
 
+    // The struct is `readonly`, but its constructor sets the fields.
+    after "MyApp.Big:.ctor" => fn after_new_big(_big: &Cell<Big>, _a: i64, _inner: Position, _flag: bool) {}
+
     after "MyApp.Methods:Grow" => fn after_grow(big: Big, _number: i64) {
         println!("hook: {big:?}");
     }

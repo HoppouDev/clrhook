@@ -1035,6 +1035,8 @@ const MISTAKES: &[&str] = &[
     "MyApp.Methods:References: the hook takes (&Cell<i32>, &f64, &Cell<WrongFields>, &Option<Str>, &u8), but the method takes (ref int, ref double, ref readonly MyApp.Position, ref string, ref MyApp.Color)",
     "MyApp.Methods:Last: the hook takes (&Cell<i32>, Object), but the method takes (ref readonly int, int[])",
     "MyApp.Methods:Last: the hook takes (&Cell<i32>, &i32, Object), but after the method it takes (ref readonly int, ref readonly int, int[]) and can only change the result",
+    "MyApp.Position:ToString: the hook takes (&Cell<WrongFields>), but the method takes (ref readonly MyApp.Position)",
+    "MyApp.Big:ToString: the hook takes (&Cell<WrongOrder>), but the method takes (ref readonly MyApp.Big)",
     "MyApp.Delegates:Changing: the function for MyApp.Change takes (&Cell<i32>, &Cell<WrongFields>) and returns nothing, but the delegate takes (ref int, ref readonly MyApp.Position) and returns void",
     "MyApp.Calls:Rest: there is no colon between the class and the method in MyApp.Rock",
     "MyApp.Calls:Rest: the class has no method of its own for MyApp.Player:Jump",
